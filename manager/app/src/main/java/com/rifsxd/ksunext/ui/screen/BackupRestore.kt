@@ -1,6 +1,9 @@
 package com.rifsxd.ksunext.ui.screen
 
 import android.content.Context
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -9,19 +12,19 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.SettingsBackupRestore
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
-import com.rifsxd.ksunext.ui.LocalScrollState
-import com.rifsxd.ksunext.ui.rememberScrollConnection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.dropUnlessResumed
 import com.ramcosta.composedestinations.annotation.Destination
 import com.ramcosta.composedestinations.annotation.RootGraph
@@ -34,6 +37,7 @@ import com.rifsxd.ksunext.ui.component.ConfirmResult
 import com.rifsxd.ksunext.ui.component.rememberConfirmDialog
 import com.rifsxd.ksunext.ui.component.rememberLoadingDialog
 import com.rifsxd.ksunext.ui.util.*
+import com.rifsxd.ksunext.ui.util.SettingsBackupHelper
 import kotlinx.coroutines.launch
 
 /**
@@ -49,10 +53,9 @@ fun BackupRestoreScreen(navigator: DestinationsNavigator) {
 
     val isManager = Natives.isManager
     val ksuVersion = if (isManager) Natives.version else null
-    
-    val navBarPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 112.dp
 
     Scaffold(
+        containerColor = Color.Transparent,
         topBar = {
             TopBar(
                 onBack = dropUnlessResumed {
@@ -61,7 +64,7 @@ fun BackupRestoreScreen(navigator: DestinationsNavigator) {
                 scrollBehavior = scrollBehavior
             )
         },
-        snackbarHost = { SnackbarHost(snackBarHost, modifier = Modifier.padding(bottom = navBarPadding)) },
+        snackbarHost = { SnackbarHost(snackBarHost) },
         contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
     ) { paddingValues ->
         val loadingDialog = rememberLoadingDialog()
@@ -71,30 +74,37 @@ fun BackupRestoreScreen(navigator: DestinationsNavigator) {
         Column(
             modifier = Modifier
                 .padding(paddingValues)
-                .let { modifier ->
-                    val bottomBarScrollState = LocalScrollState.current
-                    val bottomBarScrollConnection = if (bottomBarScrollState != null) {
-                        rememberScrollConnection(
-                            isScrollingDown = bottomBarScrollState.isScrollingDown,
-                            scrollOffset = bottomBarScrollState.scrollOffset,
-                            previousScrollOffset = bottomBarScrollState.previousScrollOffset,
-                            threshold = 30f
-                        )
-                    } else null
-
-                    if (bottomBarScrollConnection != null) {
-                        modifier
-                            .nestedScroll(bottomBarScrollConnection)
-                            .nestedScroll(scrollBehavior.nestedScrollConnection)
-                    } else {
-                        modifier.nestedScroll(scrollBehavior.nestedScrollConnection)
-                    }
-                }
+                .nestedScroll(scrollBehavior.nestedScrollConnection)
                 .verticalScroll(rememberScrollState())
         ) {
 
             val context = LocalContext.current
             val scope = rememberCoroutineScope()
+
+            val backupLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.CreateDocument("application/gzip")
+            ) { uri ->
+                uri?.let {
+                    if (SettingsBackupHelper.backupSettingsArchive(context, it)) {
+                        Toast.makeText(context, "Settings backed up successfully", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, "Failed to backup settings", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+
+            val restoreLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument()
+            ) { uri ->
+                uri?.let {
+                    if (SettingsBackupHelper.restoreSettingsArchive(context, it)) {
+                        Toast.makeText(context, "Settings restored successfully", Toast.LENGTH_SHORT).show()
+                        refreshActivity(context)
+                    } else {
+                        Toast.makeText(context, "Failed to restore settings", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
 
             var showRebootDialog by remember { mutableStateOf(false) }
 
@@ -259,6 +269,48 @@ fun BackupRestoreScreen(navigator: DestinationsNavigator) {
                             }
                         }
                     }
+                }
+            )
+
+            HorizontalDivider(thickness = Dp.Hairline)
+
+            val settingsBackup = "Backup Settings"
+            val settingsBackupMessage = "Save settings to a JSON file"
+            ListItem(
+                leadingContent = {
+                    Icon(
+                        Icons.Filled.Save,
+                        settingsBackup
+                    )
+                },
+                headlineContent = { Text(
+                    text = settingsBackup,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                ) },
+                supportingContent = { Text(settingsBackupMessage) },
+                modifier = Modifier.clickable {
+                    backupLauncher.launch("wild_ksu_settings_backup.tar.gz")
+                }
+            )
+
+            val settingsRestore = "Restore Settings"
+            val settingsRestoreMessage = "Restore settings from a JSON file"
+            ListItem(
+                leadingContent = {
+                    Icon(
+                        Icons.Filled.SettingsBackupRestore,
+                        settingsRestore
+                    )
+                },
+                headlineContent = { Text(
+                    text = settingsRestore,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                ) },
+                supportingContent = { Text(settingsRestoreMessage) },
+                modifier = Modifier.clickable {
+                    restoreLauncher.launch(arrayOf("application/gzip", "application/x-gzip", "application/octet-stream"))
                 }
             )
         }

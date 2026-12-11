@@ -26,8 +26,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
-import com.rifsxd.ksunext.ui.LocalScrollState
-import com.rifsxd.ksunext.ui.rememberScrollConnection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
@@ -54,8 +52,12 @@ import com.rifsxd.ksunext.BuildConfig
 import com.rifsxd.ksunext.Natives
 import com.rifsxd.ksunext.R
 import com.rifsxd.ksunext.ksuApp
-import com.rifsxd.ksunext.ui.component.*
 import com.rifsxd.ksunext.ui.util.*
+import com.rifsxd.ksunext.ui.component.*
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.platform.LocalView
+import android.os.Build
+import android.view.WindowManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -76,49 +78,28 @@ fun SettingScreen(navigator: DestinationsNavigator) {
     val isManager = Natives.isManager
     val ksuVersion = if (isManager) Natives.version else null
 
-    val navBarPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 112.dp
-
     Scaffold(
+        containerColor = Color.Transparent,
         topBar = {
             TopBar(
+                onBack = dropUnlessResumed {
+                    if (!navigator.popBackStack()) {
+                        navigator.navigate(HomeScreenDestination)
+                    }
+                },
                 scrollBehavior = scrollBehavior
             )
         },
-        snackbarHost = { SnackbarHost(snackBarHost, modifier = Modifier.padding(bottom = navBarPadding)) },
+        snackbarHost = { SnackbarHost(snackBarHost) },
         contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
     ) { paddingValues ->
-        // Bottom bar scroll tracking
-        val bottomBarScrollState = LocalScrollState.current
-        val bottomBarScrollConnection = if (bottomBarScrollState != null) {
-            rememberScrollConnection(
-                isScrollingDown = bottomBarScrollState.isScrollingDown,
-                scrollOffset = bottomBarScrollState.scrollOffset,
-                previousScrollOffset = bottomBarScrollState.previousScrollOffset,
-                threshold = 30f
-            )
-        } else null
-        val aboutDialog = rememberCustomDialog {
-            AboutDialog(it)
-        }
         val loadingDialog = rememberLoadingDialog()
 
         Column(
             modifier = Modifier
                 .padding(paddingValues)
-                .let { modifier ->
-                    if (bottomBarScrollConnection != null) {
-                        modifier
-                            .nestedScroll(bottomBarScrollConnection)
-                            .nestedScroll(scrollBehavior.nestedScrollConnection)
-                    } else {
-                        modifier.nestedScroll(scrollBehavior.nestedScrollConnection)
-                    }
-                }
+                .nestedScroll(scrollBehavior.nestedScrollConnection)
                 .verticalScroll(rememberScrollState())
-                .padding(top = 16.dp)
-                .padding(bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 116.dp)
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
 
             val context = LocalContext.current
@@ -154,6 +135,7 @@ fun SettingScreen(navigator: DestinationsNavigator) {
                 value = getFeatureStatus("kernel_umount")
             }
 
+            val cardAlpha = LocalUiOverlaySettings.current.cardAlpha
             val elevatedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
 
             if (ksuVersion != null) {
@@ -161,6 +143,8 @@ fun SettingScreen(navigator: DestinationsNavigator) {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .padding(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = elevatedContainerColor),
                 ) {
                     Column(
                         modifier = Modifier.padding(12.dp),
@@ -177,7 +161,7 @@ fun SettingScreen(navigator: DestinationsNavigator) {
                             checked = umountChecked,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp)),
+                                .clip(MaterialTheme.shapes.small),
                             colors = ListItemDefaults.colors(containerColor = Color.Transparent)
                         ) {
                             if (Natives.setDefaultUmountModules(it)) {
@@ -197,14 +181,11 @@ fun SettingScreen(navigator: DestinationsNavigator) {
                                 checked = isSuDisabled,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp)),
+                                    .clip(MaterialTheme.shapes.small),
                                 colors = ListItemDefaults.colors(containerColor = Color.Transparent)
                             ) { checked ->
                                 val shouldEnable = !checked
-                                val prefsLocal = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
                                 if (Natives.setSuEnabled(shouldEnable)) {
-                                    execKsud("feature save", true)
-                                    prefsLocal.edit { putInt("su_compat_mode", if (shouldEnable) 0 else 2) }
                                     isSuDisabled = !shouldEnable
                                 }
                             }
@@ -221,14 +202,11 @@ fun SettingScreen(navigator: DestinationsNavigator) {
                                 checked = isKernelUmountDisabled,
                                 modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp)),
+                                        .clip(MaterialTheme.shapes.small),
                                 colors = ListItemDefaults.colors(containerColor = Color.Transparent)
                             ) { checked ->
                                 val shouldEnable = !checked
-                                val prefsLocal = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
                                 if (Natives.setKernelUmountEnabled(shouldEnable)) {
-                                    execKsud("feature save", true)
-                                    prefsLocal.edit { putInt("kernel_umount_mode", if (shouldEnable) 0 else 2) }
                                     isKernelUmountDisabled = !shouldEnable
                                 }
                             }
@@ -246,14 +224,11 @@ fun SettingScreen(navigator: DestinationsNavigator) {
                                 checked = isAvcSpoofDisabled,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp)),
+                                    .clip(MaterialTheme.shapes.small),
                                 colors = ListItemDefaults.colors(containerColor = Color.Transparent)
                             ) { checked ->
                                 val shouldEnable = !checked
-                                val prefsLocal = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
                                 if (Natives.setAvcSpoofEnabled(shouldEnable)) {
-                                    execKsud("feature save", true)
-                                    prefsLocal.edit { putInt("avc_spoof_mode", if (shouldEnable) 0 else 2) }
                                     isAvcSpoofDisabled = !shouldEnable
                                 }
                             }
@@ -264,59 +239,19 @@ fun SettingScreen(navigator: DestinationsNavigator) {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .padding(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = elevatedContainerColor),
                 ) {
                     Column(
                         modifier = Modifier.padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
 
-                        var isSelinuxPermissive by rememberSaveable {
-                            mutableStateOf(getSelinuxEnforce() == false)
-                        }
-
-                        SwitchItem(
-                            icon = Icons.Filled.Security,
-                            title = stringResource(R.string.set_selinux),
-                            summary = stringResource(R.string.set_selinux_summary),
-                            checked = isSelinuxPermissive,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp)),
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent)
-                        ) { checked ->
-                            val shouldEnforce = !checked
-                            if (setSelinuxEnforce(shouldEnforce)) {
-                                isSelinuxPermissive = !shouldEnforce
-                            }
-                        }
 
                         ListItem(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable {
-                                    navigator.navigate(AppProfileTemplateScreenDestination)
-                                },
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                            leadingContent = {
-                                Icon(Icons.Filled.Fence, null)
-                            },
-                            headlineContent = {
-                                Text(
-                                    text = stringResource(R.string.settings_profile_template),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            },
-                            supportingContent = {
-                                Text(stringResource(R.string.settings_profile_template_summary))
-                            }
-                        )
-
-                        ListItem(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(MaterialTheme.shapes.small)
                                 .clickable {
                                     navigator.navigate(BackupRestoreScreenDestination)
                                 },
@@ -336,7 +271,7 @@ fun SettingScreen(navigator: DestinationsNavigator) {
                         ListItem(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(MaterialTheme.shapes.small)
                                 .clickable {
                                     navigator.navigate(DeveloperScreenDestination)
                                 },
@@ -359,19 +294,22 @@ fun SettingScreen(navigator: DestinationsNavigator) {
                                 withLoading = { loadingDialog.withLoading(it) },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(MaterialTheme.shapes.small)
                             )
                         }
                     }
                 }
 
-                
+                Spacer(Modifier.height(2.dp))
             }
 
             val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
             Card(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                colors = CardDefaults.cardColors(containerColor = elevatedContainerColor),
             ) {
                 Column(
                     modifier = Modifier.padding(12.dp),
@@ -389,7 +327,7 @@ fun SettingScreen(navigator: DestinationsNavigator) {
                         checked = checkUpdate,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp)),
+                            .clip(MaterialTheme.shapes.small),
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent)
                     ) {
                         prefs.edit { putBoolean("check_update", it) }
@@ -399,7 +337,7 @@ fun SettingScreen(navigator: DestinationsNavigator) {
                     ListItem(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(MaterialTheme.shapes.small)
                             .clickable {
                                 navigator.navigate(CustomizationScreenDestination)
                             },
@@ -421,7 +359,7 @@ fun SettingScreen(navigator: DestinationsNavigator) {
                     ListItem(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(MaterialTheme.shapes.small)
                             .clickable {
                                 showBottomsheet = true
                             },
@@ -439,133 +377,150 @@ fun SettingScreen(navigator: DestinationsNavigator) {
                     )
 
                     if (showBottomsheet) {
-                        ModalBottomSheet(
-                            onDismissRequest = { showBottomsheet = false },
-                            content = {
-                                Row(
-                                    modifier = Modifier
-                                        .padding(10.dp)
-                                        .align(Alignment.CenterHorizontally)
+                        val baseScheme = LocalBaseColorScheme.current
+                        val cardAlpha = LocalUiOverlaySettings.current.cardAlpha
+                        MaterialTheme(
+                            colorScheme = baseScheme,
+                            typography = MaterialTheme.typography,
+                            shapes = MaterialTheme.shapes,
+                        ) {
+                            Dialog(
+                                onDismissRequest = { showBottomsheet = false }
+                            ) {
+                                // Apply blur behind the popup window if transparency is active and supported
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                    val view = LocalView.current
+                                    val context = LocalContext.current
+                                    DisposableEffect(view) {
+                                        val root = view.rootView
+                                        val params = root.layoutParams as? WindowManager.LayoutParams
+                                        if (params != null) {
+                                            params.flags = params.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+                                            params.blurBehindRadius = 60 // Blur radius in pixels
+                                            val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                                            wm.updateViewLayout(root, params)
+                                        }
+                                        onDispose {}
+                                    }
+                                }
 
+                                Card(
+                                    modifier = Modifier.fillMaxWidth(0.95f),
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = baseScheme.surfaceContainer.copy(alpha = cardAlpha),
+                                    ),
                                 ) {
-                                    Box {
-                                        Column(
-                                            modifier = Modifier
-                                                .padding(16.dp),
-                                            horizontalAlignment = Alignment.CenterHorizontally
-                                        ) {
-                                            IconButton(
-                                                onClick = {
-                                                    val formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd_HH_mm")
-                                                    val current = LocalDateTime.now().format(formatter)
-                                                    exportBugreportLauncher.launch("KernelSU_Next_bugreport_${current}.tar.gz")
-                                                    showBottomsheet = false
-                                                },
+                                    Row(
+                                        modifier = Modifier
+                                            .padding(10.dp)
+                                            .align(Alignment.CenterHorizontally)
+                                    ) {
+                                        Box {
+                                            Column(
                                                 modifier = Modifier
-                                                    .size(56.dp)
-                                                    .clip(CircleShape)
+                                                    .padding(16.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally
                                             ) {
-                                                Icon(
-                                                    Icons.Filled.Save,
-                                                    contentDescription = null
-                                                )
-                                            }
-                                            Text(
-                                                text = stringResource(id = R.string.save_log),
-                                                modifier = Modifier.padding(top = 16.dp),
-                                                textAlign = TextAlign.Center.also {
-                                                    LineHeightStyle(
-                                                        alignment = LineHeightStyle.Alignment.Center,
-                                                        trim = LineHeightStyle.Trim.None
+                                                IconButton(
+                                                    onClick = {
+                                                        val formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd_HH_mm")
+                                                        val current = LocalDateTime.now().format(formatter)
+                                                        exportBugreportLauncher.launch("Wild_KSU_bugreport_${current}.tar.gz")
+                                                        showBottomsheet = false
+                                                    },
+                                                    modifier = Modifier
+                                                        .size(56.dp)
+                                                        .clip(CircleShape)
+                                                ) {
+                                                    Icon(
+                                                        Icons.Filled.Save,
+                                                        contentDescription = null
                                                     )
                                                 }
-
-                                            )
-                                        }
-                                    }
-                                    Box {
-                                        Column(
-                                            modifier = Modifier
-                                                .padding(16.dp),
-                                            horizontalAlignment = Alignment.CenterHorizontally
-                                        ) {
-                                            IconButton(
-                                                onClick = {
-                                                    scope.launch {
-                                                        val bugreport = loadingDialog.withLoading {
-                                                            withContext(Dispatchers.IO) {
-                                                                getBugreportFile(context)
-                                                            }
-                                                        }
-
-                                                        val uri: Uri =
-                                                            FileProvider.getUriForFile(
-                                                                context,
-                                                                "${BuildConfig.APPLICATION_ID}.fileprovider",
-                                                                bugreport
-                                                            )
-
-                                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                                            putExtra(Intent.EXTRA_STREAM, uri)
-                                                            setDataAndType(uri, "application/gzip")
-                                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                                        }
-
-                                                        context.startActivity(
-                                                            Intent.createChooser(
-                                                                shareIntent,
-                                                                context.getString(R.string.send_log)
-                                                            )
+                                                Text(
+                                                    text = stringResource(id = R.string.save_log),
+                                                    modifier = Modifier.padding(top = 16.dp),
+                                                    textAlign = TextAlign.Center.also {
+                                                        LineHeightStyle(
+                                                            alignment = LineHeightStyle.Alignment.Center,
+                                                            trim = LineHeightStyle.Trim.None
                                                         )
                                                     }
-                                                },
-                                                modifier = Modifier
-                                                    .size(56.dp)
-                                                    .clip(CircleShape)
-                                            ) {
-                                                Icon(
-                                                    Icons.Filled.Share,
-                                                    contentDescription = null
+
                                                 )
                                             }
-                                            Text(
-                                                text = stringResource(id = R.string.send_log),
-                                                modifier = Modifier.padding(top = 16.dp),
-                                                textAlign = TextAlign.Center.also {
-                                                    LineHeightStyle(
-                                                        alignment = LineHeightStyle.Alignment.Center,
-                                                        trim = LineHeightStyle.Trim.None
+                                        }
+                                        Box {
+                                            Column(
+                                                modifier = Modifier
+                                                    .padding(16.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally
+                                            ) {
+                                                IconButton(
+                                                    onClick = {
+                                                        scope.launch {
+                                                            val bugreport = loadingDialog.withLoading {
+                                                                withContext(Dispatchers.IO) {
+                                                                    getBugreportFile(context)
+                                                                }
+                                                            }
+
+                                                            val uri: Uri =
+                                                                FileProvider.getUriForFile(
+                                                                    context,
+                                                                    "${BuildConfig.APPLICATION_ID}.fileprovider",
+                                                                    bugreport
+                                                                )
+
+                                                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                                putExtra(Intent.EXTRA_STREAM, uri)
+                                                                setDataAndType(uri, "application/gzip")
+                                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                            }
+
+                                                            context.startActivity(
+                                                                Intent.createChooser(
+                                                                    shareIntent,
+                                                                    context.getString(R.string.send_log)
+                                                                )
+                                                            )
+                                                        }
+                                                    },
+                                                    modifier = Modifier
+                                                        .size(56.dp)
+                                                        .clip(CircleShape)
+                                                ) {
+                                                    Icon(
+                                                        Icons.Filled.Share,
+                                                        contentDescription = null
                                                     )
                                                 }
-                                            )
+                                                Text(
+                                                    text = stringResource(id = R.string.send_log),
+                                                    modifier = Modifier.padding(top = 16.dp),
+                                                    textAlign = TextAlign.Center.also {
+                                                        LineHeightStyle(
+                                                            alignment = LineHeightStyle.Alignment.Center,
+                                                            trim = LineHeightStyle.Trim.None
+                                                        )
+                                                    }
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
-                        )
-                    }
-
-                    ListItem(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable {
-                                aboutDialog.show()
-                            },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        leadingContent = {
-                            Icon(Icons.Filled.ContactPage, null)
-                        },
-                        headlineContent = {
-                            Text(
-                                text = stringResource(R.string.about),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
                         }
-                    )
+                    }
                 }
             }
+            
+            IssueReportCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp)
+            )
+            Spacer(Modifier.height(16.dp))
         }
     }
 }
@@ -681,14 +636,25 @@ fun rememberUninstallDialog(onSelected: (UninstallType) -> Unit): DialogHandle {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TopBar(
+    onBack: () -> Unit = {},
     scrollBehavior: TopAppBarScrollBehavior? = null,
 ) {
+    val context = LocalContext.current
+    val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    val enableBottomBar = prefs.getBoolean("enable_bottom_bar", false)
+
     TopAppBar(
         title = { Text(
-            text = stringResource(R.string.settings),
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Black,
-        ) },
+                text = stringResource(R.string.settings),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Black,
+            ) }, navigationIcon = {
+            if (!enableBottomBar) {
+                IconButton(
+                    onClick = onBack
+                ) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null) }
+            }
+        },
         windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
         scrollBehavior = scrollBehavior
     )

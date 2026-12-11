@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# This script builds the KernelSU Next manager APK.
+# This script builds the Wild KSU manager APK.
 
 # Ensure you have the setup Android SDK & NDK installed and necessary environment variables set and sourced.
 
@@ -16,4 +16,4 @@ cd manager
 
 cd ..
 
-adb install manager/app/build/outputs/apk/release/KernelSU_Next_v*.apk
+adb install manager/app/build/outputs/apk/release/Wild_KSU_v*.apk

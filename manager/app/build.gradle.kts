@@ -25,6 +25,10 @@ apksign {
 android {
     namespace = "com.rifsxd.ksunext"
 
+    defaultConfig {
+        applicationId = "com.twj.wksu"
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -45,6 +49,9 @@ android {
     }
 
     packaging {
+        dex {
+            useLegacyPackaging = true
+        }
         jniLibs {
             useLegacyPackaging = true
         }
@@ -68,7 +75,7 @@ android {
     applicationVariants.all {
         outputs.forEach {
             val output = it as BaseVariantOutputImpl
-            output.outputFileName = "KernelSU_Next_${managerVersionName}_${managerVersionCode}-$name.apk"
+            output.outputFileName = "Wild_KSU_${managerVersionName}_${managerVersionCode}-$name.apk"
         }
         kotlin.sourceSets {
             getByName(name) {
@@ -90,10 +97,6 @@ android {
     androidResources {
         generateLocaleConfig = true
     }
-}
-
-ksp {
-    arg("compose-destinations.defaultTransitions", "none")
 }
 
 tasks.register<Copy>("mergeScripts") {
@@ -138,6 +141,10 @@ dependencies {
     implementation(libs.dev.rikka.rikkax.parcelablelist)
 
     implementation(libs.io.coil.kt.coil.compose)
+    implementation(libs.io.coil.kt.coil.gif)
+
+    implementation(libs.androidx.media3.exoplayer)
+    implementation(libs.androidx.media3.ui)
 
     implementation(libs.kotlinx.coroutines.core)
 
@@ -153,4 +160,5 @@ dependencies {
     implementation(libs.lsposed.cxx)
 
     implementation(libs.mmrl.ui)
+    implementation(libs.google.material)
 }

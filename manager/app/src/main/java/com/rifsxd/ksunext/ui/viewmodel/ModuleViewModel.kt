@@ -30,7 +30,7 @@ class ModuleViewModel : ViewModel() {
         private var modules by mutableStateOf<List<ModuleInfo>>(emptyList())
     }
 
-    class ModuleInfo(
+    data class ModuleInfo(
         val id: String,
         val name: String,
         val author: String,
@@ -47,8 +47,6 @@ class ModuleViewModel : ViewModel() {
         val banner: String,
         val zygiskRequired: Boolean,
         val isMetaModule: Boolean,
-        val actionIconPath: String?,
-        val webUiIconPath: String?,
         val donate: String,
     )
 
@@ -62,15 +60,19 @@ class ModuleViewModel : ViewModel() {
     var isRefreshing by mutableStateOf(false)
         private set
 
+    private val prefs by lazy {
+        ksuApp.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
+    }
+
     var search by mutableStateOf("")
 
-    var sortAToZ by mutableStateOf(false)
-    var sortZToA by mutableStateOf(false)
-    var sortSizeLowToHigh by mutableStateOf(false)
-    var sortSizeHighToLow by mutableStateOf(false)
-    var sortEnabledFirst by mutableStateOf(false)
-    var sortActionFirst by mutableStateOf(false)
-    var sortWebUiFirst by mutableStateOf(false)
+    var sortAToZ by mutableStateOf(prefs.getBoolean("module_sort_a_to_z", true))
+    var sortZToA by mutableStateOf(prefs.getBoolean("module_sort_z_to_a", false))
+    var sortSizeLowToHigh by mutableStateOf(prefs.getBoolean("module_sort_size_low_to_high", false))
+    var sortSizeHighToLow by mutableStateOf(prefs.getBoolean("module_sort_size_high_to_low", false))
+    var sortEnabledFirst by mutableStateOf(prefs.getBoolean("module_sort_enabled_first", false))
+    var sortActionFirst by mutableStateOf(prefs.getBoolean("module_sort_action_first", false))
+    var sortWebUiFirst by mutableStateOf(prefs.getBoolean("module_sort_webui_first", false))
 
     val moduleList by derivedStateOf {
         val comparator = when {
@@ -109,6 +111,16 @@ class ModuleViewModel : ViewModel() {
 
     fun clearZipUris() {
         zipUris = emptyList()
+    }
+
+    fun setModuleEnabled(id: String, enabled: Boolean) {
+        modules = modules.map {
+            if (it.id == id) {
+                it.copy(enabled = enabled)
+            } else {
+                it
+            }
+        }
     }
 
     fun fetchModuleList() {
@@ -156,8 +168,6 @@ class ModuleViewModel : ViewModel() {
                                 obj.optString("banner"),
                                 zygiskRequired,
                                 metaModule,
-                                obj.optString("actionIcon").takeIf { it.isNotBlank() },
-                                obj.optString("webuiIcon").takeIf { it.isNotBlank() },
                                 obj.optString("donate")
                             )
                         }.toList()
@@ -182,7 +192,7 @@ class ModuleViewModel : ViewModel() {
         return version.replace(Regex("[^a-zA-Z0-9.\\-_]"), "_")
     }
 
-    fun checkUpdate(m: ModuleInfo): Triple<String, String, String> {
+    fun checkUpdate(m: ModuleInfo, force: Boolean = false): Triple<String, String, String> {
         val empty = Triple("", "", "")
         if (m.updateJson.isEmpty() || m.remove || m.update || !m.enabled) {
             return empty
@@ -216,8 +226,20 @@ class ModuleViewModel : ViewModel() {
         val versionCode = updateJson.optInt("versionCode", 0)
         val zipUrl = updateJson.optString("zipUrl", "")
         val changelog = updateJson.optString("changelog", "")
-        if (versionCode <= m.versionCode || zipUrl.isEmpty()) {
-            return empty
+        val ignoredUpdates = ksuApp.getSharedPreferences("ignored_updates", android.content.Context.MODE_PRIVATE)
+        
+        if (!force) {
+            if (ignoredUpdates.getBoolean(m.id, false)) {
+                return empty
+            }
+
+            if (versionCode <= m.versionCode || zipUrl.isEmpty()) {
+                return empty
+            }
+        } else {
+            if (zipUrl.isEmpty()) {
+                return empty
+            }
         }
 
         return Triple(zipUrl, version, changelog)

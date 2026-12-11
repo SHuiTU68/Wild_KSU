@@ -18,6 +18,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -126,55 +127,34 @@ fun FlashScreen(
     }
 
     val confirmDialog = rememberConfirmDialog()
-    var confirmed by rememberSaveable { mutableStateOf(flashIt !is FlashIt.FlashModules && flashIt !is FlashIt.FlashAnyKernel) }
+    var confirmed by rememberSaveable { mutableStateOf(flashIt !is FlashIt.FlashModules) }
     var pendingFlashIt by rememberSaveable { mutableStateOf<FlashIt?>(null) }
     var hasFlashed by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(flashIt) {
-        when {
-            flashIt is FlashIt.FlashModules && !confirmed -> {
-                val uris = flashIt.uris
-                val moduleNames =
-                    uris.mapIndexed { index, uri -> "\n${index + 1}. ${uri.getFileName(context)}" }
-                        .joinToString("")
-                val confirmContent =
-                    context.getString(R.string.module_install_prompt_with_name, moduleNames)
-                val confirmTitle = context.getString(R.string.module)
-                val result = confirmDialog.awaitConfirm(
-                    title = confirmTitle,
-                    content = confirmContent,
-                    markdown = true
-                )
-                if (result == ConfirmResult.Confirmed) {
-                    confirmed = true
-                    pendingFlashIt = flashIt
-                } else {
-                    // User cancelled, go back
-                    navigator.popBackStack()
-                }
-            }
-            flashIt is FlashIt.FlashAnyKernel && !confirmed -> {
-                val name = flashIt.uri.getFileName(context)
-                val confirmContent =
-                    context.getString(R.string.anykernel_flash_prompt, name)
-                // reuse the existing label for title
-                val confirmTitle = context.getString(R.string.flash_anykernel)
-                val result = confirmDialog.awaitConfirm(
-                    title = confirmTitle,
-                    content = confirmContent,
-                    markdown = true
-                )
-                if (result == ConfirmResult.Confirmed) {
-                    confirmed = true
-                    pendingFlashIt = flashIt
-                } else {
-                    navigator.popBackStack()
-                }
-            }
-            else -> {
+        if (flashIt is FlashIt.FlashModules && !confirmed) {
+            val uris = flashIt.uris
+            val moduleNames =
+                uris.mapIndexed { index, uri -> "\n${index + 1}. ${uri.getFileName(context)}" }
+                    .joinToString("")
+            val confirmContent =
+                context.getString(R.string.module_install_prompt_with_name, moduleNames)
+            val confirmTitle = context.getString(R.string.module)
+            val result = confirmDialog.awaitConfirm(
+                title = confirmTitle,
+                content = confirmContent,
+                markdown = true
+            )
+            if (result == ConfirmResult.Confirmed) {
                 confirmed = true
                 pendingFlashIt = flashIt
+            } else {
+                // User cancelled, go back
+                navigator.popBackStack()
             }
+        } else {
+            confirmed = true
+            pendingFlashIt = flashIt
         }
     }
 
@@ -206,6 +186,7 @@ fun FlashScreen(
     }
 
     Scaffold(
+        containerColor = Color.Transparent,
         topBar = {
             TopBar(
                 flashing,
@@ -228,8 +209,7 @@ fun FlashScreen(
             )
         },
         floatingActionButton = {
-            if (flashIt is FlashIt.FlashModules && (flashing == FlashingStatus.SUCCESS)) {
-                // Reboot button for modules flashing
+            if (flashing == FlashingStatus.SUCCESS && showFloatAction) {
                 ExtendedFloatingActionButton(
                     onClick = {
                         scope.launch {
@@ -241,23 +221,7 @@ fun FlashScreen(
                     icon = { Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.reboot)) },
                     text = { Text(text = stringResource(R.string.reboot)) }
                 )
-            }
-
-            if (flashIt is FlashIt.FlashAnyKernel && (flashing == FlashingStatus.SUCCESS)) {
-                ExtendedFloatingActionButton(
-                    onClick = {
-                        scope.launch {
-                            withContext(Dispatchers.IO) {
-                                reboot()
-                            }
-                        }
-                    },
-                    icon = { Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.reboot)) },
-                    text = { Text(text = stringResource(R.string.reboot)) }
-                )
-            }
-
-            if (flashIt is FlashIt.FlashAnyKernel && (flashing == FlashingStatus.FAILED)) {
+            } else if (flashing == FlashingStatus.SUCCESS || flashing == FlashingStatus.FAILED) {
                 ExtendedFloatingActionButton(
                     text = { Text(text = stringResource(R.string.close)) },
                     icon = { Icon(Icons.Filled.Close, contentDescription = null) },
@@ -265,86 +229,9 @@ fun FlashScreen(
                         navigator.popBackStack()
                     }
                 )
-            }
-
-            if (flashIt is FlashIt.FlashModules && (flashing == FlashingStatus.FAILED)) {
-                // Close button for modules flashing
-                ExtendedFloatingActionButton(
-                    text = { Text(text = stringResource(R.string.close)) },
-                    icon = { Icon(Icons.Filled.Close, contentDescription = null) },
-                    onClick = {
-                        navigator.popBackStack()
-                    }
-                )
-            }
-
-            if (flashIt is FlashIt.FlashBoot && (flashing == FlashingStatus.SUCCESS || flashing == FlashingStatus.FAILED)) {
-                val isLocalPatch = flashIt.boot != null && !flashIt.ota
-                val isDirectOrOta = flashIt.boot == null || flashIt.ota
-
-                if (flashing == FlashingStatus.FAILED) {
-                    // Always show close on failure
-                    ExtendedFloatingActionButton(
-                        text = { Text(text = stringResource(R.string.close)) },
-                        icon = { Icon(Icons.Filled.Close, contentDescription = null) },
-                        onClick = {
-                            navigator.popBackStack()
-                        }
-                    )
-                } else if (flashing == FlashingStatus.SUCCESS) {
-                    if (isLocalPatch) {
-                        // Local patching: show only Close
-                        ExtendedFloatingActionButton(
-                            text = { Text(text = stringResource(R.string.close)) },
-                            icon = { Icon(Icons.Filled.Close, contentDescription = null) },
-                            onClick = {
-                                navigator.popBackStack()
-                            }
-                        )
-                    } else if (isDirectOrOta) {
-                        // Direct install or OTA inactive slot: show only Reboot
-                        ExtendedFloatingActionButton(
-                            onClick = {
-                                scope.launch {
-                                    withContext(Dispatchers.IO) {
-                                        reboot()
-                                    }
-                                }
-                            },
-                            icon = { Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.reboot)) },
-                            text = { Text(text = stringResource(R.string.reboot)) }
-                        )
-                    }
-                }
-            }
-
-            if ((flashIt is FlashIt.FlashUninstall || flashIt is FlashIt.FlashRestore) && (flashing == FlashingStatus.SUCCESS || flashing == FlashingStatus.FAILED)) {
-                if (flashing == FlashingStatus.SUCCESS) {
-                    // Show reboot button on successful uninstall or restore
-                    ExtendedFloatingActionButton(
-                        onClick = {
-                            scope.launch {
-                                withContext(Dispatchers.IO) {
-                                    reboot()
-                                }
-                            }
-                        },
-                        icon = { Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.reboot)) },
-                        text = { Text(text = stringResource(R.string.reboot)) }
-                    )
-                } else {
-                    // Show close button on failure
-                    ExtendedFloatingActionButton(
-                        text = { Text(text = stringResource(R.string.close)) },
-                        icon = { Icon(Icons.Filled.Close, contentDescription = null) },
-                        onClick = {
-                            navigator.popBackStack()
-                        }
-                    )
-                }
             }
         },
-        contentWindowInsets = WindowInsets.safeDrawing,
+        contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
         snackbarHost = { SnackbarHost(hostState = snackBarHost) }
     ) { innerPadding ->
         KeyEventBlocker {
@@ -366,6 +253,7 @@ fun FlashScreen(
                 fontSize = MaterialTheme.typography.bodySmall.fontSize,
                 fontFamily = FontFamily.Monospace,
                 lineHeight = MaterialTheme.typography.bodySmall.lineHeight,
+                color = MaterialTheme.colorScheme.onSurface
             )
         }
     }
@@ -386,12 +274,20 @@ fun Uri.getFileName(context: Context): String {
 
 @Parcelize
 sealed class FlashIt : Parcelable {
-    data class FlashBoot(val boot: Uri? = null, val lkm: LkmSelection, val ota: Boolean) :
-        FlashIt()
+    data class FlashBoot(
+        val boot: Uri? = null,
+        val lkm: LkmSelection,
+        val ota: Boolean,
+        val allowShell: Boolean = false,
+        val enableAdbd: Boolean = false,
+        val noInstall: Boolean = false
+    ) : FlashIt()
 
     data class FlashModules(val uris: List<Uri>) : FlashIt()
 
     data class FlashAnyKernel(val uri: Uri) : FlashIt()
+
+    data class FlashAnyKernelMagiskBoot(val zipUri: Uri, val targetBootUri: Uri) : FlashIt()
 
     data object FlashRestore : FlashIt()
 
@@ -408,12 +304,24 @@ fun flashIt(
             flashIt.boot,
             flashIt.lkm,
             flashIt.ota,
+            flashIt.allowShell,
+            flashIt.enableAdbd,
+            flashIt.noInstall,
             onStdout,
             onStderr
         )
 
-        is FlashIt.FlashAnyKernel -> flashAnyKernelZip(
-            flashIt.uri,
+        is FlashIt.FlashAnyKernel -> {
+            flashAnyKernelZip(
+                flashIt.uri,
+                onStdout,
+                onStderr
+            )
+        }
+
+        is FlashIt.FlashAnyKernelMagiskBoot -> magiskBootRepack(
+            flashIt.zipUri,
+            flashIt.targetBootUri,
             onStdout,
             onStderr
         )

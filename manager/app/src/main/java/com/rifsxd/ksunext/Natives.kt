@@ -32,15 +32,13 @@ object Natives {
     val version: Int
         external get
 
-    // deprecated
-    // get the uid list of allowed su processes.
-    val allowList: IntArray
-        external get
-
     val isSafeMode: Boolean
         external get
 
     val isLkmMode: Boolean
+        external get
+
+    val isLateLoadMode: Boolean
         external get
 
     val isManager: Boolean
@@ -83,6 +81,8 @@ object Natives {
     external fun getAppProfile(key: String?, uid: Int): Profile
     external fun setAppProfile(profile: Profile?): Boolean
 
+    external fun getSuperuserCount(): Int
+
     /**
      * `su` compat mode can be disabled temporarily.
      *  0: disabled
@@ -114,8 +114,6 @@ object Natives {
      */
     external fun isAvcSpoofEnabled(): Boolean
     external fun setAvcSpoofEnabled(enabled: Boolean): Boolean
-
-    external fun getSuperuserCount(): Int
 
     private const val NON_ROOT_DEFAULT_PROFILE_KEY = "$"
     private const val NOBODY_UID = 9999

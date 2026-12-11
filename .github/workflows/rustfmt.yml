@@ -3,13 +3,17 @@ name: Rustfmt check
 on:
   push:
     branches:
-      - 'next'
+      - stable
+      - beta
+      - canary
     paths:
       - '.github/workflows/rustfmt.yml'
       - 'userspace/**'
   pull_request:
     branches:
-      - 'next'
+      - stable
+      - beta
+      - canary
     paths:
       - '.github/workflows/rustfmt.yml'
       - 'userspace/**'

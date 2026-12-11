@@ -3,19 +3,24 @@ name: Clippy check
 on:
   push:
     branches:
-      - next
+      - stable
+      - beta
+      - canary
     paths:
       - '.github/workflows/clippy.yml'
       - 'userspace/**'
   pull_request:
     branches:
-      - next
+      - stable
+      - beta
+      - canary
     paths:
       - '.github/workflows/clippy.yml'
       - 'userspace/**'
 
 env:
   RUSTFLAGS: '-Dwarnings'
+  CROSS_NO_WARNINGS: '0'
 
 jobs:
   clippy:

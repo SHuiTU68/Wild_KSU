@@ -3,12 +3,12 @@ use clap::Parser;
 use std::path::PathBuf;
 
 use android_logger::Config;
-use log::LevelFilter;
+use log::{LevelFilter, error, info};
 
 use crate::boot_patch::{BootPatchArgs, BootRestoreArgs};
 use crate::{apk_sign, assets, debug, defs, init_event, ksucalls, module, module_config, utils};
 
-/// KernelSU Next userspace cli
+/// Wild KSU userspace cli
 #[derive(Parser, Debug)]
 #[command(author, version = defs::VERSION_NAME, about, long_about = None)]
 struct Args {
@@ -18,7 +18,7 @@ struct Args {
 
 #[derive(clap::Subcommand, Debug)]
 enum Commands {
-    /// Manage KernelSU Next modules
+    /// Manage Wild KSU modules
     Module {
         #[command(subcommand)]
         command: Module,
@@ -33,13 +33,24 @@ enum Commands {
     /// Trigger `boot-complete` event
     BootCompleted,
 
-    /// Install KernelSU Next userspace component to system
+    /// Load kernelsu.ko and execute late-load stage scripts
+    LateLoad {
+        /// Use adb root to execute late-load for jailbreaking by Magica
+        #[arg(long, default_missing_value = "5555", num_args = 0..=1)]
+        magica: Option<u16>,
+
+        /// Restore adb properties after magica late-load
+        #[arg(long)]
+        post_magica: bool,
+    },
+
+    /// Install Wild KSU userspace component to system
     Install {
         #[arg(long, default_value = None)]
         magiskboot: Option<PathBuf>,
     },
 
-    /// Uninstall KernelSU Next modules and itself(LKM Only)
+    /// Uninstall Wild KSU modules and itself(LKM Only)
     Uninstall {
         /// magiskboot path, if not specified, will search from $PATH
         #[arg(long, default_value = None)]
@@ -64,7 +75,7 @@ enum Commands {
         command: Feature,
     },
 
-    /// Patch boot or init_boot images to apply KernelSU Next
+    /// Patch boot or init_boot images to apply Wild KSU
     BootPatch(BootPatchArgs),
 
     /// Restore boot or init_boot images patched by KernelSU
@@ -139,6 +150,14 @@ enum Debug {
 
     /// For testing
     Test,
+
+    /// Extract an embedded binary to a specified path
+    ExtractBinary {
+        /// binary name (e.g. busybox, resetprop, bootctl)
+        name: String,
+        /// destination file path
+        path: PathBuf,
+    },
 
     /// Process mark management
     Mark {
@@ -402,7 +421,7 @@ pub fn run() -> Result<()> {
     android_logger::init_once(
         Config::default()
             .with_max_level(crate::debug_select!(LevelFilter::Trace, LevelFilter::Info))
-            .with_tag("KernelSU Next"),
+            .with_tag("Wild KSU"),
     );
 
     // the kernel executes su with argv[0] = "su" and replace it with us
@@ -527,6 +546,25 @@ pub fn run() -> Result<()> {
             Sepolicy::Apply { file } => crate::sepolicy::apply_file(file),
             Sepolicy::Check { sepolicy } => crate::sepolicy::check_rule(&sepolicy),
         },
+        Commands::LateLoad {
+            magica,
+            post_magica,
+        } => {
+            if let Some(port) = magica {
+                return crate::magica::run(port).map_err(|e| {
+                    error!("Error running magica: {e}");
+                    e
+                });
+            }
+            let result = crate::late_load::run();
+            if post_magica {
+                info!("Restoring adb properties (post-magica cleanup)...");
+                if let Err(e) = crate::magica::disable_adb_root() {
+                    error!("disable adb root failed: {e}");
+                }
+            }
+            result
+        }
         Commands::Services => {
             init_event::on_services();
             Ok(())
@@ -573,6 +611,10 @@ pub fn run() -> Result<()> {
             }
             Debug::Su { global_mnt } => crate::su::grant_root(global_mnt),
             Debug::Test => assets::ensure_binaries(false),
+            Debug::ExtractBinary { name, path } => {
+                let data = assets::get_asset_data(&name)?;
+                utils::ensure_binary(&path, &data, false)
+            }
             Debug::Mark { command } => match command {
                 MarkCommand::Get { pid } => debug::mark_get(pid),
                 MarkCommand::Mark { pid } => debug::mark_set(pid),

@@ -3,11 +3,13 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
-        android:name=".KernelSUApplication"
+        android:name="com.rifsxd.ksunext.KernelSUApplication"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
+        android:enableOnBackInvokedCallback="true"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
@@ -16,55 +18,52 @@
         android:theme="@style/Theme.KernelSU"
         tools:targetApi="34">
         <activity
-            android:name=".ui.MainActivity"
+            android:name="com.rifsxd.ksunext.ui.MainActivity"
             android:exported="true"
             android:theme="@style/Theme.KernelSU"
             android:launchMode="singleTask"
             android:taskAffinity="">
             <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:mimeType="application/zip" />
+                <data android:scheme="content" />
             </intent-filter>
             <meta-data android:name="android.app.shortcuts"
                 android:resource="@xml/shortcuts" />
         </activity>
-        
+
         <activity-alias
-            android:name=".FlashModule"
+            android:name="com.rifsxd.ksunext.ui.MainActivityAliasDefault"
+            android:targetActivity="com.rifsxd.ksunext.ui.MainActivity"
+            android:enabled="true"
             android:exported="true"
-            android:label="@string/flash_module"
-            android:targetActivity=".ui.MainActivity">
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher"
+            android:label="@string/app_name">
             <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-
-                <data
-                    android:mimeType="application/zip"
-                    android:scheme="content" />
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
 
         <activity-alias
-            android:name=".FlashAnyKernel"
+            android:name="com.rifsxd.ksunext.ui.MainActivityAliasMonet"
+            android:targetActivity="com.rifsxd.ksunext.ui.MainActivity"
+            android:enabled="false"
             android:exported="true"
-            android:label="@string/flash_anykernel"
-            android:targetActivity=".ui.MainActivity">
+            android:icon="@mipmap/ic_launcher_monet"
+            android:roundIcon="@mipmap/ic_launcher_monet"
+            android:label="@string/app_name">
             <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-
-                <data
-                    android:mimeType="application/zip"
-                    android:scheme="content" />
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
 
         <activity
-            android:name=".ui.webui.WebUIActivity"
+            android:name="com.rifsxd.ksunext.ui.webui.WebUIActivity"
             android:autoRemoveFromRecents="true"
             android:documentLaunchMode="intoExisting"
             android:exported="false"
@@ -79,6 +78,7 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/filepaths" />
         </provider>
+
     </application>
 
 </manifest>

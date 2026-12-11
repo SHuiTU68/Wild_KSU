@@ -17,6 +17,7 @@
 #include "apk_sign.h"
 #include "app_profile.h"
 #include "klog.h" // IWYU pragma: keep
+#include "manager_hash.h"
 
 struct sdesc {
 	struct shash_desc shash;
@@ -360,5 +361,22 @@ bool is_manager_apk(char *path)
 		return false;
 	}
 #endif
-	return check_v2_signature(path, EXPECTED_MANAGER_SIZE, EXPECTED_MANAGER_HASH);
+
+#ifdef MODULE
+	// Check only your manager when built as a module (LKM) using Kbuild defined hash
+	if (check_v2_signature(path, manager_signatures[0].size,
+						   manager_signatures[0].hash)) {
+		return true;
+	}
+#else
+	int i;
+	for (i = 0; i < MANAGER_SIGNATURES_COUNT; i++) {
+		if (check_v2_signature(path, manager_signatures[i].size,
+		                       manager_signatures[i].hash)) {
+			return true;
+		}
+	}
+#endif
+
+	return false;
 }

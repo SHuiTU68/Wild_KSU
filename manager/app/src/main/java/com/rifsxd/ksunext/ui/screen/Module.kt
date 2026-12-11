@@ -20,12 +20,13 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Wysiwyg
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.AttachMoney
@@ -41,21 +42,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import com.rifsxd.ksunext.ui.LocalScrollState
-import com.rifsxd.ksunext.ui.rememberScrollConnection
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.style.TextDecoration
+import com.rifsxd.ksunext.ui.component.ShortcutDialog
+import com.rifsxd.ksunext.ui.util.module.Shortcut
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.core.content.edit
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.dropUnlessResumed
@@ -66,9 +65,9 @@ import com.dergoogler.mmrl.ui.component.LabelItem
 import com.dergoogler.mmrl.ui.component.LabelItemDefaults
 import com.ramcosta.composedestinations.annotation.Destination
 import com.ramcosta.composedestinations.annotation.RootGraph
-import com.ramcosta.composedestinations.generated.destinations.ModuleRepoScreenDestination
 import com.ramcosta.composedestinations.generated.destinations.ExecuteModuleActionScreenDestination
 import com.ramcosta.composedestinations.generated.destinations.FlashScreenDestination
+import com.ramcosta.composedestinations.generated.destinations.ModuleRepoScreenDestination
 import com.ramcosta.composedestinations.navigation.DestinationsNavigator
 import com.ramcosta.composedestinations.navigation.EmptyDestinationsNavigator
 import com.rifsxd.ksunext.Natives
@@ -78,8 +77,6 @@ import com.rifsxd.ksunext.ui.component.ConfirmResult
 import com.rifsxd.ksunext.ui.component.SearchAppBar
 import com.rifsxd.ksunext.ui.component.rememberConfirmDialog
 import com.rifsxd.ksunext.ui.component.rememberLoadingDialog
-import com.rifsxd.ksunext.ui.component.ShortcutDialog
-import com.rifsxd.ksunext.ui.util.module.Shortcut
 import com.rifsxd.ksunext.ui.util.*
 import com.rifsxd.ksunext.ui.viewmodel.ModuleViewModel
 import com.rifsxd.ksunext.ui.webui.WebUIActivity
@@ -87,6 +84,10 @@ import com.topjohnwu.superuser.io.SuFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import android.os.Build
+import android.view.WindowManager
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.Dialog
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Destination<RootGraph>
@@ -99,14 +100,6 @@ fun ModuleScreen(navigator: DestinationsNavigator) {
     val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
     LaunchedEffect(Unit) {
-        viewModel.sortAToZ = prefs.getBoolean("module_sort_a_to_z", true)
-        viewModel.sortZToA = prefs.getBoolean("module_sort_z_to_a", false)
-        viewModel.sortSizeLowToHigh = prefs.getBoolean("module_sort_size_low_to_high", false)
-        viewModel.sortSizeHighToLow = prefs.getBoolean("module_sort_size_high_to_low", false)
-        viewModel.sortEnabledFirst = prefs.getBoolean("module_sort_enabled_first", false)
-        viewModel.sortActionFirst = prefs.getBoolean("module_sort_action_first", false)
-        viewModel.sortWebUiFirst = prefs.getBoolean("module_sort_webui_first", false)
-
         if (viewModel.moduleList.isEmpty() || viewModel.isNeedRefresh) {
             viewModel.fetchModuleList()
         }
@@ -128,78 +121,66 @@ fun ModuleScreen(navigator: DestinationsNavigator) {
         contract = ActivityResultContracts.StartActivityForResult()
     ) { viewModel.fetchModuleList() }
 
-    val selectZipLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode != RESULT_OK) {
-            return@rememberLauncherForActivityResult
-        }
-        val data = result.data ?: return@rememberLauncherForActivityResult
-        val clipData = data.clipData
+    val listState = remember { LazyListState() }
+    var showFab by remember { mutableStateOf(true) }
 
-        val uris = mutableListOf<Uri>()
-        if (clipData != null) {
-            for (i in 0 until clipData.itemCount) {
-                clipData.getItemAt(i)?.uri?.let { uris.add(it) }
+    LaunchedEffect(listState) {
+        var lastIndex = listState.firstVisibleItemIndex
+        var lastOffset = listState.firstVisibleItemScrollOffset
+
+        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+            .collect { (currIndex, currOffset) ->
+                val isScrollingDown = currIndex > lastIndex ||
+                    (currIndex == lastIndex && currOffset > lastOffset + 4)
+                val isScrollingUp = currIndex < lastIndex ||
+                    (currIndex == lastIndex && currOffset < lastOffset - 4)
+
+                when {
+                    isScrollingDown && showFab -> showFab = false
+                    isScrollingUp && !showFab -> showFab = true
+                }
+
+                lastIndex = currIndex
+                lastOffset = currOffset
             }
-        } else {
-            data.data?.let { uris.add(it) }
-        }
-
-        if (uris.isEmpty()) return@rememberLauncherForActivityResult
-
-        viewModel.updateZipUris(uris)
-
-        navigator.navigate(FlashScreenDestination(FlashIt.FlashModules(uris)))
-        viewModel.clearZipUris()
-        viewModel.markNeedRefresh()
     }
 
-    val listState = rememberLazyListState()
-
-    val navBarPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 112.dp
+    val enableBottomBar = prefs.getBoolean("enable_bottom_bar", false)
 
     Scaffold(
+        containerColor = Color.Transparent,
         topBar = {
             SearchAppBar(
                 title = {
-                    Text(
-                        text = stringResource(R.string.module),
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Black,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (!enableBottomBar) {
+                            IconButton(onClick = dropUnlessResumed { navigator.popBackStack() }) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = null
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text(
+                            text = stringResource(R.string.module),
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Black,
+                        )
+                    }
                 },
                 searchText = viewModel.search,
                 onSearchTextChange = { viewModel.search = it },
                 onClearClick = { viewModel.search = "" },
-                actionsContent = {
+                dropdownContent = {
                     IconButton(
                         onClick = { navigator.navigate(ModuleRepoScreenDestination) }
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.Cloud,
-                            contentDescription = stringResource(id = R.string.module_repo_screen)
+                            imageVector = Icons.Filled.CloudDownload,
+                            contentDescription = "Repo"
                         )
                     }
-
-                    if (!hideInstallButton) {
-                        IconButton(
-                            onClick = {
-                                val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
-                                    type = "application/zip"
-                                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                                }
-                                selectZipLauncher.launch(intent)
-                            }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Add,
-                                contentDescription = stringResource(id = R.string.module_install)
-                            )
-                        }
-                    }
-                },
-                dropdownContent = {
                     var showDropdown by remember { mutableStateOf(false) }
                     IconButton(
                         onClick = { showDropdown = true },
@@ -208,232 +189,287 @@ fun ModuleScreen(navigator: DestinationsNavigator) {
                             imageVector = Icons.Filled.MoreVert,
                             contentDescription = stringResource(id = R.string.settings)
                         )
-                        DropdownMenu(
-                            expanded = showDropdown,
-                            onDismissRequest = {
-                                showDropdown = false
+                        
+                        if (showDropdown) {
+                            val baseScheme = LocalBaseColorScheme.current
+                            val cardAlpha = LocalUiOverlaySettings.current.cardAlpha
+                            MaterialTheme(
+                                colorScheme = baseScheme,
+                                typography = MaterialTheme.typography,
+                                shapes = MaterialTheme.shapes,
+                            ) {
+                                Dialog(
+                                    onDismissRequest = { showDropdown = false }
+                                ) {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                        val view = LocalView.current
+                                        val context = LocalContext.current
+                                        DisposableEffect(view) {
+                                            val root = view.rootView
+                                            val params = root.layoutParams as? WindowManager.LayoutParams
+                                            if (params != null) {
+                                                params.flags = params.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+                                                params.blurBehindRadius = 60
+                                                val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                                                wm.updateViewLayout(root, params)
+                                            }
+                                            onDispose {}
+                                        }
+                                    }
+
+                                    Card(
+                                        modifier = Modifier.fillMaxWidth(0.95f),
+                                        colors = CardDefaults.cardColors(
+                                            containerColor = baseScheme.surfaceContainer.copy(alpha = cardAlpha),
+                                        ),
+                                    ) {
+                                        Column(modifier = Modifier.padding(24.dp)) {
+                                            Text(
+                                                text = stringResource(R.string.settings),
+                                                style = MaterialTheme.typography.headlineSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Spacer(modifier = Modifier.height(16.dp))
+
+                                            Column(modifier = Modifier.verticalScroll(rememberScrollState()).weight(1f, fill = false)) {
+                                                @Composable
+                                                fun SortOption(text: String, checked: Boolean, onClick: () -> Unit) {
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .clickable(onClick = onClick)
+                                                            .padding(vertical = 8.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text(
+                                                            text = text,
+                                                            style = MaterialTheme.typography.titleMedium,
+                                                            color = MaterialTheme.colorScheme.onSurface,
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                        Checkbox(checked = checked, onCheckedChange = null)
+                                                    }
+                                                }
+
+                                                SortOption(stringResource(R.string.module_sort_a_to_z), viewModel.sortAToZ) {
+                                                    viewModel.sortAToZ = !viewModel.sortAToZ
+                                                    viewModel.sortZToA = false
+                                                    viewModel.sortSizeLowToHigh = false
+                                                    viewModel.sortSizeHighToLow = false
+                                                    viewModel.sortEnabledFirst = false
+                                                    viewModel.sortActionFirst = false
+                                                    viewModel.sortWebUiFirst = false
+                                                    prefs.edit {
+                                                        putBoolean("module_sort_a_to_z", viewModel.sortAToZ)
+                                                        putBoolean("module_sort_z_to_a", false)
+                                                        putBoolean("module_sort_size_low_to_high", false)
+                                                        putBoolean("module_sort_size_high_to_low", false)
+                                                        putBoolean("module_sort_enabled_first", false)
+                                                        putBoolean("module_sort_action_first", false)
+                                                        putBoolean("module_sort_webui_first", false)
+                                                    }
+                                                    scope.launch { viewModel.fetchModuleList() }
+                                                }
+
+                                                SortOption(stringResource(R.string.module_sort_z_to_a), viewModel.sortZToA) {
+                                                    viewModel.sortZToA = !viewModel.sortZToA
+                                                    viewModel.sortAToZ = false
+                                                    viewModel.sortSizeLowToHigh = false
+                                                    viewModel.sortSizeHighToLow = false
+                                                    viewModel.sortEnabledFirst = false
+                                                    viewModel.sortActionFirst = false
+                                                    viewModel.sortWebUiFirst = false
+                                                    prefs.edit {
+                                                        putBoolean("module_sort_z_to_a", viewModel.sortZToA)
+                                                        putBoolean("module_sort_a_to_z", false)
+                                                        putBoolean("module_sort_size_low_to_high", false)
+                                                        putBoolean("module_sort_size_high_to_low", false)
+                                                        putBoolean("module_sort_enabled_first", false)
+                                                        putBoolean("module_sort_action_first", false)
+                                                        putBoolean("module_sort_webui_first", false)
+                                                    }
+                                                    scope.launch { viewModel.fetchModuleList() }
+                                                }
+
+                                                SortOption(stringResource(R.string.module_size_low_to_high), viewModel.sortSizeLowToHigh) {
+                                                    viewModel.sortSizeLowToHigh = !viewModel.sortSizeLowToHigh
+                                                    viewModel.sortAToZ = false
+                                                    viewModel.sortZToA = false
+                                                    viewModel.sortSizeHighToLow = false
+                                                    viewModel.sortEnabledFirst = false
+                                                    viewModel.sortActionFirst = false
+                                                    viewModel.sortWebUiFirst = false
+                                                    prefs.edit {
+                                                        putBoolean("module_sort_size_low_to_high", viewModel.sortSizeLowToHigh)
+                                                        putBoolean("module_sort_a_to_z", false)
+                                                        putBoolean("module_sort_z_to_a", false)
+                                                        putBoolean("module_sort_size_high_to_low", false)
+                                                        putBoolean("module_sort_enabled_first", false)
+                                                        putBoolean("module_sort_action_first", false)
+                                                        putBoolean("module_sort_webui_first", false)
+                                                    }
+                                                    scope.launch { viewModel.fetchModuleList() }
+                                                }
+
+                                                SortOption(stringResource(R.string.module_size_high_to_low), viewModel.sortSizeHighToLow) {
+                                                    viewModel.sortSizeHighToLow = !viewModel.sortSizeHighToLow
+                                                    viewModel.sortAToZ = false
+                                                    viewModel.sortZToA = false
+                                                    viewModel.sortSizeLowToHigh = false
+                                                    viewModel.sortEnabledFirst = false
+                                                    viewModel.sortActionFirst = false
+                                                    viewModel.sortWebUiFirst = false
+                                                    prefs.edit {
+                                                        putBoolean("module_sort_size_high_to_low", viewModel.sortSizeHighToLow)
+                                                        putBoolean("module_sort_a_to_z", false)
+                                                        putBoolean("module_sort_z_to_a", false)
+                                                        putBoolean("module_sort_size_low_to_high", false)
+                                                        putBoolean("module_sort_enabled_first", false)
+                                                        putBoolean("module_sort_action_first", false)
+                                                        putBoolean("module_sort_webui_first", false)
+                                                    }
+                                                    scope.launch { viewModel.fetchModuleList() }
+                                                }
+
+                                                SortOption(stringResource(R.string.module_sort_enabled_first), viewModel.sortEnabledFirst) {
+                                                    viewModel.sortEnabledFirst = !viewModel.sortEnabledFirst
+                                                    viewModel.sortAToZ = false
+                                                    viewModel.sortZToA = false
+                                                    viewModel.sortSizeLowToHigh = false
+                                                    viewModel.sortSizeHighToLow = false
+                                                    viewModel.sortActionFirst = false
+                                                    viewModel.sortWebUiFirst = false
+                                                    prefs.edit {
+                                                        putBoolean("module_sort_enabled_first", viewModel.sortEnabledFirst)
+                                                        putBoolean("module_sort_a_to_z", false)
+                                                        putBoolean("module_sort_z_to_a", false)
+                                                        putBoolean("module_sort_size_low_to_high", false)
+                                                        putBoolean("module_sort_size_high_to_low", false)
+                                                        putBoolean("module_sort_action_first", false)
+                                                        putBoolean("module_sort_webui_first", false)
+                                                    }
+                                                    scope.launch { viewModel.fetchModuleList() }
+                                                }
+
+                                                SortOption(stringResource(R.string.module_sort_action_first), viewModel.sortActionFirst) {
+                                                    viewModel.sortActionFirst = !viewModel.sortActionFirst
+                                                    viewModel.sortAToZ = false
+                                                    viewModel.sortZToA = false
+                                                    viewModel.sortSizeLowToHigh = false
+                                                    viewModel.sortSizeHighToLow = false
+                                                    viewModel.sortEnabledFirst = false
+                                                    viewModel.sortWebUiFirst = false
+                                                    prefs.edit {
+                                                        putBoolean("module_sort_action_first", viewModel.sortActionFirst)
+                                                        putBoolean("module_sort_a_to_z", false)
+                                                        putBoolean("module_sort_z_to_a", false)
+                                                        putBoolean("module_sort_size_low_to_high", false)
+                                                        putBoolean("module_sort_size_high_to_low", false)
+                                                        putBoolean("module_sort_enabled_first", false)
+                                                        putBoolean("module_sort_webui_first", false)
+                                                    }
+                                                    scope.launch { viewModel.fetchModuleList() }
+                                                }
+
+                                                SortOption(stringResource(R.string.module_sort_webui_first), viewModel.sortWebUiFirst) {
+                                                    viewModel.sortWebUiFirst = !viewModel.sortWebUiFirst
+                                                    viewModel.sortAToZ = false
+                                                    viewModel.sortZToA = false
+                                                    viewModel.sortSizeLowToHigh = false
+                                                    viewModel.sortSizeHighToLow = false
+                                                    viewModel.sortEnabledFirst = false
+                                                    viewModel.sortActionFirst = false
+                                                    prefs.edit {
+                                                        putBoolean("module_sort_webui_first", viewModel.sortWebUiFirst)
+                                                        putBoolean("module_sort_a_to_z", false)
+                                                        putBoolean("module_sort_z_to_a", false)
+                                                        putBoolean("module_sort_size_low_to_high", false)
+                                                        putBoolean("module_sort_size_high_to_low", false)
+                                                        putBoolean("module_sort_enabled_first", false)
+                                                        putBoolean("module_sort_action_first", false)
+                                                    }
+                                                    scope.launch { viewModel.fetchModuleList() }
+                                                }
+                                            }
+
+                                            Spacer(modifier = Modifier.height(24.dp))
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.End
+                                            ) {
+                                                TextButton(onClick = { showDropdown = false }) {
+                                                    Text(stringResource(android.R.string.cancel))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                        ) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(stringResource(R.string.module_sort_a_to_z))
-                                },
-                                trailingIcon = {
-                                    Checkbox(checked = viewModel.sortAToZ, onCheckedChange = null)
-                                },
-                                onClick = {
-                                    viewModel.sortAToZ = !viewModel.sortAToZ
-                                    viewModel.sortZToA = false
-                                    viewModel.sortSizeLowToHigh = false
-                                    viewModel.sortSizeHighToLow = false
-                                    viewModel.sortEnabledFirst = false
-                                    viewModel.sortActionFirst = false
-                                    viewModel.sortWebUiFirst = false
-                                    prefs.edit {
-                                        putBoolean("module_sort_a_to_z", viewModel.sortAToZ)
-                                        putBoolean("module_sort_z_to_a", false)
-                                        putBoolean("module_sort_size_low_to_high", false)
-                                        putBoolean("module_sort_size_high_to_low", false)
-                                        putBoolean("module_sort_enabled_first", false)
-                                        putBoolean("module_sort_action_first", false)
-                                        putBoolean("module_sort_webui_first", false)
-                                    }
-                                    scope.launch {
-                                        viewModel.fetchModuleList()
-                                    }
-                                }
-                            )
-
-                            DropdownMenuItem(
-                                text = {
-                                    Text(stringResource(R.string.module_sort_z_to_a))
-                                },
-                                trailingIcon = {
-                                    Checkbox(checked = viewModel.sortZToA, onCheckedChange = null)
-                                },
-                                onClick = {
-                                    viewModel.sortZToA = !viewModel.sortZToA
-                                    viewModel.sortAToZ = false
-                                    viewModel.sortSizeLowToHigh = false
-                                    viewModel.sortSizeHighToLow = false
-                                    viewModel.sortEnabledFirst = false
-                                    viewModel.sortActionFirst = false
-                                    viewModel.sortWebUiFirst = false
-                                    prefs.edit {
-                                        putBoolean("module_sort_z_to_a", viewModel.sortZToA)
-                                        putBoolean("module_sort_a_to_z", false)
-                                        putBoolean("module_sort_size_low_to_high", false)
-                                        putBoolean("module_sort_size_high_to_low", false)
-                                        putBoolean("module_sort_enabled_first", false)
-                                        putBoolean("module_sort_action_first", false)
-                                        putBoolean("module_sort_webui_first", false)
-                                    }
-                                    scope.launch {
-                                        viewModel.fetchModuleList()
-                                    }
-                                }
-                            )
-
-                            DropdownMenuItem(
-                                text = {
-                                    Text(stringResource(R.string.module_size_low_to_high))
-                                },
-                                trailingIcon = {
-                                    Checkbox(checked = viewModel.sortSizeLowToHigh, onCheckedChange = null)
-                                },
-                                onClick = {
-                                    viewModel.sortSizeLowToHigh = !viewModel.sortSizeLowToHigh
-                                    viewModel.sortAToZ = false
-                                    viewModel.sortZToA = false
-                                    viewModel.sortSizeHighToLow = false
-                                    viewModel.sortEnabledFirst = false
-                                    viewModel.sortActionFirst = false
-                                    viewModel.sortWebUiFirst = false
-                                    prefs.edit {
-                                        putBoolean("module_sort_size_low_to_high", viewModel.sortSizeLowToHigh)
-                                        putBoolean("module_sort_a_to_z", false)
-                                        putBoolean("module_sort_z_to_a", false)
-                                        putBoolean("module_sort_size_high_to_low", false)
-                                        putBoolean("module_sort_enabled_first", false)
-                                        putBoolean("module_sort_action_first", false)
-                                        putBoolean("module_sort_webui_first", false)
-                                    }
-                                    scope.launch {
-                                        viewModel.fetchModuleList()
-                                    }
-                                }
-                            )
-
-                            DropdownMenuItem(
-                                text = {
-                                    Text(stringResource(R.string.module_size_high_to_low))
-                                },
-                                trailingIcon = {
-                                    Checkbox(checked = viewModel.sortSizeHighToLow, onCheckedChange = null)
-                                },
-                                onClick = {
-                                    viewModel.sortSizeHighToLow = !viewModel.sortSizeHighToLow
-                                    viewModel.sortAToZ = false
-                                    viewModel.sortZToA = false
-                                    viewModel.sortSizeLowToHigh = false
-                                    viewModel.sortEnabledFirst = false
-                                    viewModel.sortActionFirst = false
-                                    viewModel.sortWebUiFirst = false
-                                    prefs.edit {
-                                        putBoolean("module_sort_size_high_to_low", viewModel.sortSizeHighToLow)
-                                        putBoolean("module_sort_a_to_z", false)
-                                        putBoolean("module_sort_z_to_a", false)
-                                        putBoolean("module_sort_size_low_to_high", false)
-                                        putBoolean("module_sort_enabled_first", false)
-                                        putBoolean("module_sort_action_first", false)
-                                        putBoolean("module_sort_webui_first", false)
-                                    }
-                                    scope.launch {
-                                        viewModel.fetchModuleList()
-                                    }
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Text(stringResource(R.string.module_sort_enabled_first))
-                                },
-                                trailingIcon = {
-                                    Checkbox(checked = viewModel.sortEnabledFirst, onCheckedChange = null)
-                                },
-                                onClick = {
-                                    viewModel.sortEnabledFirst = !viewModel.sortEnabledFirst
-                                    viewModel.sortAToZ = false
-                                    viewModel.sortZToA = false
-                                    viewModel.sortSizeLowToHigh = false
-                                    viewModel.sortSizeHighToLow = false
-                                    viewModel.sortActionFirst = false
-                                    viewModel.sortWebUiFirst = false
-                                    prefs.edit {
-                                        putBoolean("module_sort_enabled_first", viewModel.sortEnabledFirst)
-                                        putBoolean("module_sort_a_to_z", false)
-                                        putBoolean("module_sort_z_to_a", false)
-                                        putBoolean("module_sort_size_low_to_high", false)
-                                        putBoolean("module_sort_size_high_to_low", false)
-                                        putBoolean("module_sort_action_first", false)
-                                        putBoolean("module_sort_webui_first", false)
-                                    }
-                                    scope.launch {
-                                        viewModel.fetchModuleList()
-                                    }
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Text(stringResource(R.string.module_sort_action_first))
-                                },
-                                trailingIcon = {
-                                    Checkbox(checked = viewModel.sortActionFirst, onCheckedChange = null)
-                                },
-                                onClick = {
-                                    viewModel.sortActionFirst = !viewModel.sortActionFirst
-                                    viewModel.sortAToZ = false
-                                    viewModel.sortZToA = false
-                                    viewModel.sortSizeLowToHigh = false
-                                    viewModel.sortSizeHighToLow = false
-                                    viewModel.sortEnabledFirst = false
-                                    viewModel.sortWebUiFirst = false
-                                    prefs.edit {
-                                        putBoolean("module_sort_action_first", viewModel.sortActionFirst)
-                                        putBoolean("module_sort_a_to_z", false)
-                                        putBoolean("module_sort_z_to_a", false)
-                                        putBoolean("module_sort_size_low_to_high", false)
-                                        putBoolean("module_sort_size_high_to_low", false)
-                                        putBoolean("module_sort_enabled_first", false)
-                                        putBoolean("module_sort_webui_first", false)
-                                    }
-                                    scope.launch {
-                                        viewModel.fetchModuleList()
-                                    }
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Text(stringResource(R.string.module_sort_webui_first))
-                                },
-                                trailingIcon = {
-                                    Checkbox(checked = viewModel.sortWebUiFirst, onCheckedChange = null)
-                                },
-                                onClick = {
-                                    viewModel.sortWebUiFirst = !viewModel.sortWebUiFirst
-                                    viewModel.sortAToZ = false
-                                    viewModel.sortZToA = false
-                                    viewModel.sortSizeLowToHigh = false
-                                    viewModel.sortSizeHighToLow = false
-                                    viewModel.sortEnabledFirst = false
-                                    viewModel.sortActionFirst = false
-                                    prefs.edit {
-                                        putBoolean("module_sort_webui_first", viewModel.sortWebUiFirst)
-                                        putBoolean("module_sort_a_to_z", false)
-                                        putBoolean("module_sort_z_to_a", false)
-                                        putBoolean("module_sort_size_low_to_high", false)
-                                        putBoolean("module_sort_size_high_to_low", false)
-                                        putBoolean("module_sort_enabled_first", false)
-                                        putBoolean("module_sort_action_first", false)
-                                    }
-                                    scope.launch {
-                                        viewModel.fetchModuleList()
-                                    }
-                                }
-                            )
                         }
                     }
                 },
                 scrollBehavior = scrollBehavior
             )
         },
-        floatingActionButton = {},
+        floatingActionButton = {
+            if (!hideInstallButton) {
+                AnimatedVisibility(
+                    visible = showFab,
+                    enter = scaleIn(
+                        animationSpec = tween(200),
+                        initialScale = 0.8f
+                    ) + fadeIn(animationSpec = tween(400)),
+                    exit = scaleOut(
+                        animationSpec = tween(200),
+                        targetScale = 0.8f
+                    ) + fadeOut(animationSpec = tween(400))
+                ) {
+                    val moduleInstall = stringResource(id = R.string.module_install)
+                    val selectZipLauncher = rememberLauncherForActivityResult(
+                        contract = ActivityResultContracts.StartActivityForResult()
+                    ) { result ->
+                        if (result.resultCode != RESULT_OK) {
+                            return@rememberLauncherForActivityResult
+                        }
+                        val data = result.data ?: return@rememberLauncherForActivityResult
+                        val clipData = data.clipData
+
+                        val uris = mutableListOf<Uri>()
+                        if (clipData != null) {
+                            for (i in 0 until clipData.itemCount) {
+                                clipData.getItemAt(i)?.uri?.let { uris.add(it) }
+                            }
+                        } else {
+                            data.data?.let { uris.add(it) }
+                        }
+
+                        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+
+                        viewModel.updateZipUris(uris)
+
+                        navigator.navigate(FlashScreenDestination(FlashIt.FlashModules(uris)))
+                        viewModel.clearZipUris()
+                        viewModel.markNeedRefresh()
+                    }
+
+                    ExtendedFloatingActionButton(
+                        onClick = {
+                            // Select the zip files to install
+                            val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                                type = "application/zip"
+                                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                            }
+                            selectZipLauncher.launch(intent)
+                        },
+                        icon = { Icon(Icons.Filled.Add, moduleInstall) },
+                        text = { Text(text = moduleInstall) },
+                    )
+                }
+            }
+        },
         contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
-        snackbarHost = {
-            SnackbarHost(
-                hostState = snackBarHost,
-                modifier = Modifier.padding(bottom = navBarPadding)
-            )
-        }
+        snackbarHost = { SnackbarHost(hostState = snackBarHost) }
     ) { innerPadding ->
 
         when {
@@ -452,30 +488,10 @@ fun ModuleScreen(navigator: DestinationsNavigator) {
             }
 
             else -> {
-                // Bottom bar scroll tracking
-                val bottomBarScrollState = LocalScrollState.current
-                val bottomBarScrollConnection = if (bottomBarScrollState != null) {
-                    rememberScrollConnection(
-                        isScrollingDown = bottomBarScrollState.isScrollingDown,
-                        scrollOffset = bottomBarScrollState.scrollOffset,
-                        previousScrollOffset = bottomBarScrollState.previousScrollOffset,
-                        threshold = 30f
-                    )
-                } else null
-
                 ModuleList(
                     navigator,
                     viewModel = viewModel,
-                    modifier = Modifier
-                        .let { modifier ->
-                            if (bottomBarScrollConnection != null) {
-                                modifier
-                                    .nestedScroll(bottomBarScrollConnection)
-                                    .nestedScroll(scrollBehavior.nestedScrollConnection)
-                            } else {
-                                modifier.nestedScroll(scrollBehavior.nestedScrollConnection)
-                            }
-                        },
+                    modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
                     boxModifier = Modifier.padding(innerPadding),
                     onInstallModule = {
                         navigator.navigate(FlashScreenDestination(FlashIt.FlashModules(listOf(it))))
@@ -538,6 +554,8 @@ private fun ModuleList(
 
     val hasShownWarning =
         rememberSaveable { mutableStateOf(prefs.getBoolean("has_shown_warning", false)) }
+
+    val modulesAlwaysExpanded = prefs.getBoolean("modules_always_expanded", false)
 
     val loadingDialog = rememberLoadingDialog()
     val confirmDialog = rememberConfirmDialog()
@@ -682,19 +700,18 @@ private fun ModuleList(
             viewModel.fetchModuleList()
         }
     ) {
-        val navBarPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 112.dp
-
         LazyColumn(
             state = listState,
-            modifier = modifier
-                .fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .nestedScroll(TopAppBarDefaults.pinnedScrollBehavior(rememberTopAppBarState()).nestedScrollConnection),
             verticalArrangement = Arrangement.spacedBy(16.dp),
             contentPadding = remember {
                 PaddingValues(
                     start = 16.dp,
                     top = 16.dp,
                     end = 16.dp,
-                    bottom = 16.dp + navBarPadding
+                    bottom = 16.dp
                 )
             }
         ) {
@@ -713,7 +730,7 @@ private fun ModuleList(
                     }
                 }
                 else -> {
-                    items(viewModel.moduleList) { module ->
+                    items(items = viewModel.moduleList, key = { it.id }) { module ->
                         val scope = rememberCoroutineScope()
                         val updatedModule by produceState(key1 = module.id, initialValue = Triple("", "", "")) {
                             value = withContext(Dispatchers.IO) {
@@ -732,15 +749,13 @@ private fun ModuleList(
                                 scope.launch { onModuleRestore(module) }
                             },
                             onCheckChanged = {
+                                val newEnabledState = !module.enabled
+                                viewModel.setModuleEnabled(module.id, newEnabledState)
                                 scope.launch {
-                                    val success = loadingDialog.withLoading {
-                                        withContext(Dispatchers.IO) {
-                                            toggleModule(module.id, !module.enabled)
-                                        }
+                                    val success = withContext(Dispatchers.IO) {
+                                        toggleModule(module.id, newEnabledState)
                                     }
                                     if (success) {
-                                        viewModel.fetchModuleList()
-
                                         val result = snackBarHost.showSnackbar(
                                             message = rebootToApply,
                                             actionLabel = reboot,
@@ -750,8 +765,9 @@ private fun ModuleList(
                                             reboot()
                                         }
                                     } else {
+                                        viewModel.setModuleEnabled(module.id, !newEnabledState)
                                         val message =
-                                            if (module.enabled) failedDisable else failedEnable
+                                            if (newEnabledState) failedEnable else failedDisable
                                         snackBarHost.showSnackbar(message.format(module.name))
                                     }
                                 }
@@ -767,12 +783,34 @@ private fun ModuleList(
                                     viewModel.markNeedRefresh()
                                 }
                             },
+                            onForceUpdate = {
+                                scope.launch {
+                                    val forceResult = withContext(Dispatchers.IO) {
+                                        viewModel.checkUpdate(module, force = true)
+                                    }
+                                    if (forceResult.first.isNotEmpty()) {
+                                        onModuleUpdate(
+                                            module,
+                                            forceResult.third,
+                                            forceResult.first,
+                                            "${module.name}-${forceResult.second}.zip"
+                                        )
+                                        viewModel.markNeedRefresh()
+                                    } else {
+                                        withContext(Dispatchers.Main) {
+                                            Toast.makeText(context, "No update found or invalid JSON", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                }
+                            },
                             onClick = {
                                 onClickModule(it.id, it.name, it.hasWebUi)
                             },
-                            expanded = expandedModuleId == module.id,
+                            expanded = modulesAlwaysExpanded || expandedModuleId == module.id,
                             onExpandToggle = {
-                                expandedModuleId = if (expandedModuleId == module.id) null else module.id
+                                if (!modulesAlwaysExpanded) {
+                                    expandedModuleId = if (expandedModuleId == module.id) null else module.id
+                                }
                             }
                         )
 
@@ -797,38 +835,17 @@ fun ModuleItem(
     onRestore: (ModuleViewModel.ModuleInfo) -> Unit,
     onCheckChanged: (Boolean) -> Unit,
     onUpdate: (ModuleViewModel.ModuleInfo) -> Unit,
+    onForceUpdate: (ModuleViewModel.ModuleInfo) -> Unit,
     onClick: (ModuleViewModel.ModuleInfo) -> Unit,
     expanded: Boolean,
     onExpandToggle: () -> Unit,
 ) {
     val viewModel = viewModel<ModuleViewModel>()
+    val baseScheme = LocalBaseColorScheme.current
+    val cardAlpha = LocalUiOverlaySettings.current.cardAlpha
     var showMenu by remember { mutableStateOf(false) }
     var showShortcutDialog by remember { mutableStateOf(false) }
     var shortcutType by remember { mutableStateOf("") }
-    var dialogInitialIcon by remember { mutableStateOf<String?>(null) }
-
-    fun normalizeIconPath(p: String?): String? {
-        if (p.isNullOrBlank()) return null
-
-        try {
-            val candidate = "/data/adb/modules/${module.id}/$p"
-            val f = SuFile(candidate)
-            if (f.exists()) return "su://$candidate"
-        } catch (_: Exception) {
-        }
-
-        if (p.startsWith("/")) {
-            try {
-                val f = SuFile(p)
-                if (f.exists()) return "su://$p"
-            } catch (_: Exception) {
-            }
-            return "file://$p"
-        }
-
-        return p
-    }
-    
     val haptic = LocalHapticFeedback.current
 
     val context = LocalContext.current
@@ -836,7 +853,6 @@ fun ModuleItem(
     if (showShortcutDialog) {
         ShortcutDialog(
             initialName = module.name,
-            initialIconUri = dialogInitialIcon,
             onDismiss = { showShortcutDialog = false },
             onConfirm = { name, iconUri ->
                 showShortcutDialog = false
@@ -849,88 +865,135 @@ fun ModuleItem(
         )
     }
 
-    if (module.hasWebUi || module.hasActionScript) {
-        if (showMenu) {
-            Dialog(
-                onDismissRequest = { showMenu = false }
+    if (showMenu) {
+        Dialog(
+            onDismissRequest = { showMenu = false }
+        ) {
+            // Apply blur behind the popup window if transparency is active and supported
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val view = LocalView.current
+                DisposableEffect(view) {
+                    val root = view.rootView
+                    val params = root.layoutParams as? WindowManager.LayoutParams
+                    if (params != null) {
+                        params.flags = params.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+                        params.blurBehindRadius = 60 // Blur radius in pixels
+                        val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                        wm.updateViewLayout(root, params)
+                    }
+                    onDispose {}
+                }
+            }
+
+            Card(
+                modifier = Modifier.fillMaxWidth(0.95f),
+                colors = CardDefaults.cardColors(
+                    containerColor = baseScheme.surfaceContainer.copy(alpha = cardAlpha),
+                ),
             ) {
-                Card(
-                    modifier = Modifier.fillMaxWidth(0.95f),
-                ) {
-                    Column(modifier = Modifier.padding(24.dp)) {
-                        Text(
-                            text = stringResource(R.string.module_shortcut),
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold
-                        )
+                Column(modifier = Modifier.padding(24.dp)) {
+                    Text(
+                        text = stringResource(R.string.module_extras),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
 
-                        Spacer(modifier = Modifier.height(14.dp))
-
-                        // Stacked buttons: top (WebUI) and bottom (Action)
-                        Column(
+                    if (module.hasWebUi) {
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .clickable {
+                                    showMenu = false
+                                    shortcutType = "webui"
+                                    showShortcutDialog = true
+                                }
                                 .padding(vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (module.hasWebUi) {
-                                FilledTonalButton(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    onClick = {
-                                        showMenu = false
-                                        shortcutType = "webui"
-                                        dialogInitialIcon = normalizeIconPath(module.webUiIconPath)
-                                        showShortcutDialog = true
-                                    },
-                                    contentPadding = ButtonDefaults.TextButtonContentPadding
-                                ) {
-                                    Icon(
-                                        modifier = Modifier.size(20.dp),
-                                        imageVector = Icons.AutoMirrored.Outlined.Wysiwyg,
-                                        contentDescription = null
-                                    )
-                                    Text(
-                                        modifier = Modifier.padding(start = 8.dp),
-                                        text = stringResource(R.string.create_webui_shortcut),
-                                        fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
-                                        fontSize = MaterialTheme.typography.labelMedium.fontSize
-                                    )
-                                }
-                            }
-
-                            if (module.hasActionScript) {
-                                FilledTonalButton(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    onClick = {
-                                        showMenu = false
-                                        shortcutType = "action"
-                                        dialogInitialIcon = normalizeIconPath(module.actionIconPath)
-                                        showShortcutDialog = true
-                                    },
-                                    contentPadding = ButtonDefaults.TextButtonContentPadding
-                                ) {
-                                    Icon(
-                                        modifier = Modifier.size(20.dp),
-                                        imageVector = Icons.Outlined.Terminal,
-                                        contentDescription = null
-                                    )
-                                    Text(
-                                        modifier = Modifier.padding(start = 8.dp),
-                                        text = stringResource(R.string.create_action_shortcut),
-                                        fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
-                                        fontSize = MaterialTheme.typography.labelMedium.fontSize
-                                    )
-                                }
-                            }
+                            Text(
+                                text = stringResource(R.string.create_webui_shortcut),
+                                style = MaterialTheme.typography.bodyLarge
+                            )
                         }
-                        
+                    }
+
+                    if (module.hasActionScript) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    showMenu = false
+                                    shortcutType = "action"
+                                    showShortcutDialog = true
+                                }
+                                .padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            TextButton(onClick = { showMenu = false }) {
-                                Text(stringResource(R.string.cancel))
+                            Text(
+                                text = stringResource(R.string.create_action_shortcut),
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+                    // Force Update
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                showMenu = false
+                                onForceUpdate(module)
                             }
+                            .padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(R.string.module_force_update),
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                    }
+
+                    // Disable Update Check
+                    val ignoredUpdates = remember { 
+                         context.getSharedPreferences("ignored_updates", Context.MODE_PRIVATE)
+                    }
+                    var isIgnored by remember { mutableStateOf(ignoredUpdates.getBoolean(module.id, false)) }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                isIgnored = !isIgnored
+                                ignoredUpdates.edit().putBoolean(module.id, isIgnored).apply()
+                            }
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(R.string.module_disable_update_check),
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = isIgnored,
+                            onCheckedChange = {
+                                isIgnored = it
+                                ignoredUpdates.edit().putBoolean(module.id, it).apply()
+                            }
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(24.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(onClick = { showMenu = false }) {
+                            Text(stringResource(R.string.exit))
                         }
                     }
                 }
@@ -960,8 +1023,6 @@ fun ModuleItem(
 
             val useBanner = prefs.getBoolean("use_banner", true)
 
-            val textDecoration = if (!module.remove) null else TextDecoration.LineThrough
-
             if (useBanner && module.banner.isNotEmpty()) {
                 val isDark = isSystemInDarkTheme()
                 val colorScheme = MaterialTheme.colorScheme
@@ -982,7 +1043,7 @@ fun ModuleItem(
                         .matchParentSize(),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (module.banner.startsWith("http", true)) {
+                    if (module.banner.startsWith("https", true) || module.banner.startsWith("http", true)) {
                         AsyncImage(
                             model = module.banner,
                             contentDescription = null,
@@ -996,17 +1057,10 @@ fun ModuleItem(
                         val bannerData = remember(module.banner) {
                             try {
                                 val file = SuFile("/data/adb/modules/${module.id}/${module.banner}")
-                                return@remember file.newInputStream().use { it.readBytes() }
+                                file.newInputStream().use { it.readBytes() }
                             } catch (_: Exception) {
+                                null
                             }
-
-                            try {
-                                val file = SuFile("/data/adb/modules_update/${module.id}/${module.banner}")
-                                return@remember file.newInputStream().use { it.readBytes() }
-                            } catch (_: Exception) {
-                            }
-
-                            null
                         }
                         if (bannerData != null) {
                             AsyncImage(
@@ -1081,7 +1135,11 @@ fun ModuleItem(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 LabelItem(
-                                    text = formatSize(module.size)
+                                    text = formatSize(module.size),
+                                    style = LabelItemDefaults.style.copy(
+                                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
                                 )
                                 if (module.remove) {
                                     LabelItem(
@@ -1091,35 +1149,6 @@ fun ModuleItem(
                                             contentColor = MaterialTheme.colorScheme.onErrorContainer
                                         )
                                     )
-                                }
-                                if (!Natives.isZygiskEnabled() && module.zygiskRequired && !module.remove) {
-                                    LabelItem(
-                                        text = stringResource(R.string.zygisk_required),
-                                        style = LabelItemDefaults.style.copy(
-                                            containerColor = MaterialTheme.colorScheme.errorContainer,
-                                            contentColor = MaterialTheme.colorScheme.onErrorContainer
-                                        )
-                                    )
-                                }
-                                if (updateUrl.isNotEmpty() && !module.remove && !module.update) {
-                                    LabelItem(
-                                        text = stringResource(R.string.module_update_available),
-                                        style = LabelItemDefaults.style.copy(
-                                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer
-                                        )
-                                    )
-                                }
-                                if (!module.remove) {
-                                    if (module.update) {
-                                        LabelItem(
-                                            text = stringResource(R.string.module_updated),
-                                            style = LabelItemDefaults.style.copy(
-                                                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                                                contentColor = MaterialTheme.colorScheme.onTertiaryContainer
-                                            )
-                                        )
-                                    }
                                 }
                                 if (module.isMetaModule && !module.remove) {
                                     LabelItem(
@@ -1139,13 +1168,42 @@ fun ModuleItem(
                                         )
                                     )
                                 }
+                                if (!Natives.isZygiskEnabled() && module.zygiskRequired && !module.remove) {
+                                    LabelItem(
+                                        text = stringResource(R.string.zygisk_required),
+                                        style = LabelItemDefaults.style.copy(
+                                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                                            contentColor = MaterialTheme.colorScheme.onErrorContainer
+                                        )
+                                    )
+                                }
+                                if (updateUrl.isNotEmpty() && !module.remove && !module.update) {
+                                    LabelItem(
+                                        text = stringResource(R.string.module_update_available),
+                                        style = LabelItemDefaults.style.copy(
+                                            containerColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                                            contentColor = MaterialTheme.colorScheme.tertiaryContainer
+                                        )
+                                    )
+                                }
+                                if (!module.remove) {
+                                    if (module.update) {
+                                        LabelItem(
+                                            text = stringResource(R.string.module_updated),
+                                            style = LabelItemDefaults.style.copy(
+                                                containerColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                contentColor = MaterialTheme.colorScheme.tertiaryContainer
+                                            )
+                                        )
+                                    }
+                                }
                                 if (module.enabled && !module.remove) {
                                     if (module.hasWebUi && filterZygiskModules) {
                                         LabelItem(
                                             text = stringResource(R.string.webui),
                                             style = LabelItemDefaults.style.copy(
-                                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                                             )
                                         )
                                     }
@@ -1168,24 +1226,21 @@ fun ModuleItem(
                                 fontSize = MaterialTheme.typography.titleMedium.fontSize,
                                 fontWeight = FontWeight.SemiBold,
                                 lineHeight = MaterialTheme.typography.bodySmall.lineHeight,
-                                fontFamily = MaterialTheme.typography.titleMedium.fontFamily,
-                                textDecoration = textDecoration
+                                fontFamily = MaterialTheme.typography.titleMedium.fontFamily
                             )
 
                             Text(
                                 text = "$moduleVersion: ${module.version}",
                                 fontSize = MaterialTheme.typography.bodySmall.fontSize,
                                 lineHeight = MaterialTheme.typography.bodySmall.lineHeight,
-                                fontFamily = MaterialTheme.typography.bodySmall.fontFamily,
-                                textDecoration = textDecoration
+                                fontFamily = MaterialTheme.typography.bodySmall.fontFamily
                             )
 
                             Text(
                                 text = "$moduleAuthor: ${module.author}",
                                 fontSize = MaterialTheme.typography.bodySmall.fontSize,
                                 lineHeight = MaterialTheme.typography.bodySmall.lineHeight,
-                                fontFamily = MaterialTheme.typography.bodySmall.fontFamily,
-                                textDecoration = textDecoration
+                                fontFamily = MaterialTheme.typography.bodySmall.fontFamily
                             )
 
                             if (developerOptionsEnabled) {
@@ -1194,24 +1249,21 @@ fun ModuleItem(
                                     text = "$moduleId: ${module.id}",
                                     fontSize = MaterialTheme.typography.bodySmall.fontSize,
                                     lineHeight = MaterialTheme.typography.bodySmall.lineHeight,
-                                    fontFamily = MaterialTheme.typography.bodySmall.fontFamily,
-                                    textDecoration = textDecoration
+                                    fontFamily = MaterialTheme.typography.bodySmall.fontFamily
                                 )
 
                                 Text(
                                     text = "$moduleVersionCode: ${module.versionCode}",
                                     fontSize = MaterialTheme.typography.bodySmall.fontSize,
                                     lineHeight = MaterialTheme.typography.bodySmall.lineHeight,
-                                    fontFamily = MaterialTheme.typography.bodySmall.fontFamily,
-                                    textDecoration = textDecoration
+                                    fontFamily = MaterialTheme.typography.bodySmall.fontFamily
                                 )
 
                                 Text(
                                     text = if (module.updateJson.isNotEmpty()) "$moduleUpdateJson: ${module.updateJson}" else "$moduleUpdateJson: $moduleUpdateJsonEmpty",
                                     fontSize = MaterialTheme.typography.bodySmall.fontSize,
                                     lineHeight = MaterialTheme.typography.bodySmall.lineHeight,
-                                    fontFamily = MaterialTheme.typography.bodySmall.fontFamily,
-                                    textDecoration = textDecoration
+                                    fontFamily = MaterialTheme.typography.bodySmall.fontFamily
                                 )
                             }
                         }
@@ -1240,8 +1292,7 @@ fun ModuleItem(
                         lineHeight = MaterialTheme.typography.bodySmall.lineHeight,
                         fontWeight = MaterialTheme.typography.bodySmall.fontWeight,
                         overflow = TextOverflow.Ellipsis,
-                        maxLines = 3,
-                        textDecoration = textDecoration
+                        maxLines = 4
                     )
 
                     Spacer(modifier = Modifier.height(2.dp))
@@ -1415,12 +1466,12 @@ fun ModuleItem(
                                     }
                                 }
                             }
-                        }
                     }
                 }
             }
         }
     }
+}
 }
 
 fun formatSize(size: Long): String {
@@ -1456,20 +1507,7 @@ fun ModuleItemPreview() {
         banner = "",
         zygiskRequired = false,
         isMetaModule = false,
-        actionIconPath = null,
-        webUiIconPath = null,
         donate = ""
     )
-    ModuleItem(
-        EmptyDestinationsNavigator,
-        module,
-        "",
-        {},
-        {},
-        {},
-        {},
-        {},
-        false,
-        {}
-    )
+    ModuleItem(EmptyDestinationsNavigator, module, "", {}, {}, {}, {}, {}, {}, false, {})
 }

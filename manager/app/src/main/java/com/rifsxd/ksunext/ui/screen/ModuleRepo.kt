@@ -9,14 +9,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.FileDownload
-import androidx.compose.material.icons.filled.SettingsSuggest
-import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.rifsxd.ksunext.ui.LocalNavBarEnabled
 import com.rifsxd.ksunext.ui.LocalScrollState
 import com.rifsxd.ksunext.ui.rememberScrollConnection
 import androidx.compose.ui.res.stringResource
@@ -74,6 +70,7 @@ data class ModuleRepo(
     val visibility: Int = 1,
     val latestVersion: String = "",
     val downloadUrl: String = "",
+    val stars: Int = -1,
     val isLoading: Boolean = true
 )
 
@@ -90,6 +87,8 @@ private const val KEY_NON_FREE_ENABLED = "non_free_enabled"
 private const val DEFAULT_JSON_URL = "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next-Modules-Repo/refs/heads/main/modules.json"
 private const val NON_FREE_JSON_URL = "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next-Modules-Repo/refs/heads/main/non_free_modules.json"
 private const val URL_SEPARATOR = "|||"
+private const val NET_CONNECT_TIMEOUT_MS = 15_000
+private const val NET_READ_TIMEOUT_MS = 15_000
 
 private fun getModuleRepoPrefs(context: Context): SharedPreferences {
     return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -141,7 +140,11 @@ fun ModuleRepoScreen(navigator: DestinationsNavigator) {
 
     val isManager = Natives.isManager
     val ksuVersion = if (isManager) Natives.version else null
-    val navBarPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 112.dp
+    val scrollState = LocalScrollState.current
+    val navBarEnabled = LocalNavBarEnabled.current
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val isNavBarHidden = (scrollState?.isScrollingDown?.value ?: false) || (navBarEnabled?.value == false)
+    val navBarPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + if (isNavBarHidden) 0.dp else 112.dp
 
     var jsonUrls by remember { mutableStateOf(loadJsonUrls(context)) }
     var nonFreeEnabled by remember { mutableStateOf(loadNonFreeEnabled(context)) }
@@ -157,6 +160,11 @@ fun ModuleRepoScreen(navigator: DestinationsNavigator) {
     var moduleState by remember { mutableStateOf<ModuleRepoState>(ModuleRepoState.Loading) }
     var downloadingModuleName by remember { mutableStateOf<String?>(null) }
     var downloadedUri by remember { mutableStateOf<Uri?>(null) }
+    val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    var sortAToZ by remember { mutableStateOf(prefs.getBoolean("module_sort_a_to_z", true)) }
+    var sortZToA by remember { mutableStateOf(prefs.getBoolean("module_sort_z_to_a", false)) }
+    var sortStarsLowToHigh by remember { mutableStateOf(prefs.getBoolean("module_sort_stars_low_to_high", false)) }
+    var sortStarsHighToLow by remember { mutableStateOf(prefs.getBoolean("module_sort_stars_high_to_low", false)) }
 
     DownloadListener(context) { uri ->
         downloadedUri = uri
@@ -170,7 +178,9 @@ fun ModuleRepoScreen(navigator: DestinationsNavigator) {
         return withContext(Dispatchers.IO) {
             try {
                 val conn = URL(jsonUrl).openConnection() as java.net.HttpURLConnection
-                conn.setRequestProperty("User-Agent", "KernelSU/${BuildConfig.VERSION_CODE}")
+                conn.connectTimeout = NET_CONNECT_TIMEOUT_MS
+                conn.readTimeout = NET_READ_TIMEOUT_MS
+                conn.setRequestProperty("User-Agent", "KernelSU-Next/${BuildConfig.VERSION_CODE}")
                 val text = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
                 conn.disconnect()
 
@@ -215,12 +225,12 @@ fun ModuleRepoScreen(navigator: DestinationsNavigator) {
                 .filter { module -> seen.add("${module.name}||${module.repoUrl}") }
 
             if (visibleModules.isEmpty()) {
-                moduleState = ModuleRepoState.Error("No modules found across all repositories")
+                moduleState = ModuleRepoState.Error(context.getString(R.string.repo_no_modules))
                 return
             }
 
             moduleState = ModuleRepoState.Success(
-                visibleModules.map { it.copy(latestVersion = "", downloadUrl = "", isLoading = true) }
+                visibleModules.map { it.copy(latestVersion = "", downloadUrl = "", stars = -1, isLoading = true) }
             )
 
             kotlinx.coroutines.coroutineScope {
@@ -231,6 +241,7 @@ fun ModuleRepoScreen(navigator: DestinationsNavigator) {
                             val updated = baseModule.copy(
                                 latestVersion = releaseInfo?.version ?: "null",
                                 downloadUrl = releaseInfo?.zipUrl ?: "",
+                                stars = releaseInfo?.stars ?: -1,
                                 isLoading = false
                             )
                             val current = moduleState
@@ -241,7 +252,7 @@ fun ModuleRepoScreen(navigator: DestinationsNavigator) {
                                 moduleState = ModuleRepoState.Success(mutable)
                             }
                         } catch (e: Exception) {
-                            val updated = baseModule.copy(latestVersion = "null", downloadUrl = "", isLoading = false)
+                            val updated = baseModule.copy(latestVersion = "null", downloadUrl = "", stars = -1, isLoading = false)
                             val current = moduleState
                             if (current is ModuleRepoState.Success) {
                                 val mutable = current.modules.toMutableList()
@@ -254,7 +265,7 @@ fun ModuleRepoScreen(navigator: DestinationsNavigator) {
                 }
             }
         } catch (e: Exception) {
-            moduleState = ModuleRepoState.Error(e.message ?: "Unknown error")
+            moduleState = ModuleRepoState.Error(e.message ?: context.getString(R.string.unknown_error))
         }
     }
 
@@ -262,11 +273,10 @@ fun ModuleRepoScreen(navigator: DestinationsNavigator) {
         scope.launch { loadModules() }
     }
 
-    // ── Repo Manager Dialog ──────────────────────────────────────────────────
     if (showRepoManagerDialog) {
         AlertDialog(
             onDismissRequest = { showRepoManagerDialog = false },
-            title = { Text("Manage Repositories") },
+            title = { Text(stringResource(R.string.manage_repositories)) },
             text = {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     // Non-free repo toggle
@@ -279,12 +289,12 @@ fun ModuleRepoScreen(navigator: DestinationsNavigator) {
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Non-Free Repository",
+                                text = stringResource(R.string.non_free_repo),
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = "Include modules with non-free licenses",
+                                text = stringResource(R.string.non_free_repo_summary),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -302,7 +312,7 @@ fun ModuleRepoScreen(navigator: DestinationsNavigator) {
 
                     if (jsonUrls.isEmpty()) {
                         Text(
-                            text = "No repositories configured. Add one below.",
+                            text = stringResource(R.string.no_repositories_configured),
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.padding(bottom = 8.dp)
                         )
@@ -328,7 +338,7 @@ fun ModuleRepoScreen(navigator: DestinationsNavigator) {
                                         showAddEditDialog = true
                                     }
                                 ) {
-                                    Icon(Icons.Default.Edit, contentDescription = "Edit")
+                                    Icon(Icons.Default.Edit, contentDescription = null)
                                 }
                                 // Prevent deletion of the last remaining repo
                                 IconButton(
@@ -339,7 +349,7 @@ fun ModuleRepoScreen(navigator: DestinationsNavigator) {
                                     },
                                     enabled = jsonUrls.size > 1
                                 ) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Remove")
+                                    Icon(Icons.Default.Delete, contentDescription = null)
                                 }
                             }
                             if (index < jsonUrls.lastIndex) {
@@ -360,7 +370,7 @@ fun ModuleRepoScreen(navigator: DestinationsNavigator) {
                     ) {
                         Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Add Repository")
+                        Text(stringResource(R.string.add_repository))
                     }
 
                     TextButton(
@@ -370,30 +380,29 @@ fun ModuleRepoScreen(navigator: DestinationsNavigator) {
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Reset to Default")
+                        Text(stringResource(R.string.reset_to_default))
                     }
                 }
             },
             confirmButton = {
                 TextButton(onClick = { showRepoManagerDialog = false }) {
-                    Text("Done")
+                    Text(stringResource(R.string.close))
                 }
             }
         )
     }
 
-    // ── Add / Edit URL Dialog ────────────────────────────────────────────────
     if (showAddEditDialog) {
         AlertDialog(
             onDismissRequest = {
                 showAddEditDialog = false
                 pendingUrl = ""
             },
-            title = { Text(if (editingIndex == null) "Add Repository" else "Edit Repository") },
+            title = { Text(stringResource(if (editingIndex == null) R.string.add_repository else R.string.repo_edit_title)) },
             text = {
                 Column {
                     Text(
-                        text = "Enter the module repository JSON URL:",
+                        text = stringResource(R.string.repo_enter_json_url),
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.padding(bottom = 8.dp)
                     )
@@ -422,7 +431,7 @@ fun ModuleRepoScreen(navigator: DestinationsNavigator) {
                         }
                     }
                 ) {
-                    Text(if (editingIndex == null) "Add" else "Apply")
+                    Text(stringResource(if (editingIndex == null) R.string.add_repository else R.string.repo_apply))
                 }
             },
             dismissButton = {
@@ -432,7 +441,7 @@ fun ModuleRepoScreen(navigator: DestinationsNavigator) {
                         pendingUrl = ""
                     }
                 ) {
-                    Text("Cancel")
+                    Text(stringResource(R.string.cancel))
                 }
             }
         )
@@ -456,7 +465,7 @@ fun ModuleRepoScreen(navigator: DestinationsNavigator) {
                     IconButton(onClick = { showRepoManagerDialog = true }) {
                         Icon(
                             imageVector = Icons.Filled.Edit,
-                            contentDescription = "Manage Repositories"
+                            contentDescription = null
                         )
                     }
                     IconButton(onClick = { navigator.navigate(MetaModuleScreenDestination) }) {
@@ -467,13 +476,95 @@ fun ModuleRepoScreen(navigator: DestinationsNavigator) {
                     }
                 },
                 dropdownContent = {
-                    IconButton(onClick = {
-                        scope.launch {
-                            moduleState = ModuleRepoState.Loading
-                            loadModules()
+                    var showDropdown by remember { mutableStateOf(false) }
+                    IconButton(
+                        onClick = { showDropdown = true },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.MoreVert,
+                            contentDescription = stringResource(id = R.string.settings)
+                        )
+                        DropdownMenu(
+                            expanded = showDropdown,
+                            onDismissRequest = {
+                                showDropdown = false
+                            }
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(stringResource(R.string.module_sort_a_to_z))
+                                },
+                                trailingIcon = {
+                                    Checkbox(checked = sortAToZ, onCheckedChange = null)
+                                },
+                                onClick = {
+                                    sortAToZ = !sortAToZ
+                                    sortZToA = false
+                                    sortStarsLowToHigh = false
+                                    sortStarsHighToLow = false
+                                    prefs.edit().putBoolean("module_sort_a_to_z", sortAToZ).apply()
+                                    prefs.edit().putBoolean("module_sort_z_to_a", false).apply()
+                                    prefs.edit().putBoolean("module_sort_stars_low_to_high", false).apply()
+                                    prefs.edit().putBoolean("module_sort_stars_high_to_low", false).apply()
+                                }
+                            )
+
+                            DropdownMenuItem(
+                                text = {
+                                    Text(stringResource(R.string.module_sort_z_to_a))
+                                },
+                                trailingIcon = {
+                                    Checkbox(checked = sortZToA, onCheckedChange = null)
+                                },
+                                onClick = {
+                                    sortZToA = !sortZToA
+                                    sortAToZ = false
+                                    sortStarsLowToHigh = false
+                                    sortStarsHighToLow = false
+                                    prefs.edit().putBoolean("module_sort_z_to_a", sortZToA).apply()
+                                    prefs.edit().putBoolean("module_sort_a_to_z", false).apply()
+                                    prefs.edit().putBoolean("module_sort_stars_low_to_high", false).apply()
+                                    prefs.edit().putBoolean("module_sort_stars_high_to_low", false).apply()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(stringResource(R.string.module_sort_stars_low_to_high))
+                                },
+                                trailingIcon = {
+                                    Checkbox(checked = sortStarsLowToHigh, onCheckedChange = null)
+                                },
+                                onClick = {
+                                    sortStarsLowToHigh = !sortStarsLowToHigh
+                                    sortStarsHighToLow = false
+                                    sortAToZ = false
+                                    sortZToA = false
+                                    prefs.edit().putBoolean("module_sort_stars_low_to_high", sortStarsLowToHigh).apply()
+                                    prefs.edit().putBoolean("module_sort_stars_high_to_low", false).apply()
+                                    prefs.edit().putBoolean("module_sort_a_to_z", false).apply()
+                                    prefs.edit().putBoolean("module_sort_z_to_a", false).apply()
+                                }
+                            )
+
+                            DropdownMenuItem(
+                                text = {
+                                    Text(stringResource(R.string.module_sort_stars_high_to_low))
+                                },
+                                trailingIcon = {
+                                    Checkbox(checked = sortStarsHighToLow, onCheckedChange = null)
+                                },
+                                onClick = {
+                                    sortStarsHighToLow = !sortStarsHighToLow
+                                    sortStarsLowToHigh = false
+                                    sortAToZ = false
+                                    sortZToA = false
+                                    prefs.edit().putBoolean("module_sort_stars_high_to_low", sortStarsHighToLow).apply()
+                                    prefs.edit().putBoolean("module_sort_stars_low_to_high", false).apply()
+                                    prefs.edit().putBoolean("module_sort_a_to_z", false).apply()
+                                    prefs.edit().putBoolean("module_sort_z_to_a", false).apply()
+                                }
+                            )
                         }
-                    }) {
-                        Icon(Icons.Default.Sync, contentDescription = "Refresh")
                     }
                 },
                 scrollBehavior = scrollBehavior
@@ -504,58 +595,79 @@ fun ModuleRepoScreen(navigator: DestinationsNavigator) {
                     }
                 }
 
-                val sortedModules = filteredModules.sortedBy { it.name.lowercase() }
+                val sortedModules = when {
+                    sortAToZ -> filteredModules.sortedBy { it.name.lowercase() }
+                    sortZToA -> filteredModules.sortedByDescending { it.name.lowercase() }
+                    sortStarsLowToHigh -> filteredModules.sortedWith(compareBy { if (it.stars < 0) Int.MAX_VALUE else it.stars })
+                    sortStarsHighToLow -> filteredModules.sortedWith(compareByDescending { if (it.stars < 0) Int.MIN_VALUE else it.stars })
+                    else -> filteredModules
+                }
 
-                LazyColumn(
+                val isRefreshing = moduleState is ModuleRepoState.Loading
+
+                PullToRefreshBox(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(paddingValues)
-                        .let { modifier ->
-                            if (bottomBarScrollConnection != null) {
-                                modifier
-                                    .nestedScroll(bottomBarScrollConnection)
-                                    .nestedScroll(scrollBehavior.nestedScrollConnection)
-                            } else {
-                                modifier.nestedScroll(scrollBehavior.nestedScrollConnection)
-                            }
-                        },
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp + navBarPadding),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    items(sortedModules) { module ->
-                        val isThisModuleDownloading = downloadingModuleName == module.name
-
-                        val isInstallEnabled = when {
-                            downloadingModuleName != null && !isThisModuleDownloading -> false
-                            else -> true
+                        .padding(paddingValues),
+                    isRefreshing = isRefreshing,
+                    onRefresh = {
+                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                        scope.launch {
+                            moduleState = ModuleRepoState.Loading
+                            loadModules()
                         }
-
-                        ModuleRepoCard(
-                            module = module,
-                            isInstallEnabled = isInstallEnabled,
-                            isDownloading = isThisModuleDownloading,
-                            onCardClick = {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(module.repoUrl))
-                                context.startActivity(intent)
+                    }
+                ) {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .let { modifier ->
+                                if (bottomBarScrollConnection != null) {
+                                    modifier
+                                        .nestedScroll(bottomBarScrollConnection)
+                                        .nestedScroll(scrollBehavior.nestedScrollConnection)
+                                } else {
+                                    modifier.nestedScroll(scrollBehavior.nestedScrollConnection)
+                                }
                             },
-                            onDownload = { selectedModule ->
-                                downloadingModuleName = selectedModule.name
-                                scope.launch {
-                                    try {
-                                        val fileName = "${selectedModule.name.replace(" ", "_")}_${selectedModule.latestVersion.replace("/", "_")}.zip"
-                                        download(
-                                            context,
-                                            selectedModule.downloadUrl,
-                                            fileName,
-                                            "Downloading ${selectedModule.name}"
-                                        )
-                                    } catch (e: Exception) {
-                                        snackBarHost.showSnackbar("Error downloading module: ${e.message}")
-                                        downloadingModuleName = null
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp + navBarPadding),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        items(sortedModules) { module ->
+                            val isThisModuleDownloading = downloadingModuleName == module.name
+
+                            val isInstallEnabled = when {
+                                downloadingModuleName != null && !isThisModuleDownloading -> false
+                                else -> true
+                            }
+
+                            ModuleRepoCard(
+                                module = module,
+                                isInstallEnabled = isInstallEnabled,
+                                isDownloading = isThisModuleDownloading,
+                                onCardClick = {
+                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(module.repoUrl))
+                                    context.startActivity(intent)
+                                },
+                                onDownload = { selectedModule ->
+                                    downloadingModuleName = selectedModule.name
+                                    scope.launch {
+                                        try {
+                                            val fileName = "${selectedModule.name.replace(" ", "_")}_${selectedModule.latestVersion.replace("/", "_")}.zip"
+                                            download(
+                                                context,
+                                                selectedModule.downloadUrl,
+                                                fileName,
+                                                context.getString(R.string.repo_download_progress, selectedModule.name)
+                                            )
+                                        } catch (e: Exception) {
+                                            snackBarHost.showSnackbar(context.getString(R.string.repo_download_error, e.message.orEmpty()))
+                                            downloadingModuleName = null
+                                        }
                                     }
                                 }
-                            }
-                        )
+                            )
+                        }
                     }
                 }
             }
@@ -665,21 +777,9 @@ private fun ModuleRepoCard(
                     .fillMaxWidth()
                     .padding(22.dp, 18.dp, 22.dp, 12.dp)
             ) {
-                if (module.license.isNotEmpty()) {
-                    Row(modifier = Modifier.fillMaxWidth()) {
-                        LabelItem(
-                            text = module.license,
-                            style = LabelItemDefaults.style.copy(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                }
-
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -702,6 +802,63 @@ private fun ModuleRepoCard(
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(top = 8.dp)
                 )
+
+                val hasLicense = module.license.isNotEmpty()
+                val hasStars = !module.isLoading && module.stars >= 0
+
+                if (hasLicense || hasStars) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (hasLicense) {
+                            LabelItem(
+                                icon = {
+                                    Icon(
+                                        tint = LabelItemDefaults.style.contentColor,
+                                        imageVector = Icons.Filled.LocalOffer,
+                                        contentDescription = null
+                                    )
+                                },
+                                text = {
+                                    Text(
+                                        text = module.license,
+                                        style = LabelItemDefaults.style.textStyle.copy(
+                                            color = LabelItemDefaults.style.contentColor,
+                                        )
+                                    )
+                                }
+                            )
+                        }
+                        if (hasStars) {
+                            val starsText = when {
+                                module.stars >= 1_000 -> "${"%.1f".format(module.stars / 1000.0)}k"
+                                else -> "${module.stars}"
+                            }
+                            LabelItem(
+                                icon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.Star,
+                                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        contentDescription = null
+                                    )
+                                },
+                                text = {
+                                    Text(
+                                        text = starsText,
+                                        style = LabelItemDefaults.style.textStyle.copy(
+                                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        )
+                                    )
+                                },
+                                style = LabelItemDefaults.style.copy(
+                                    containerColor = MaterialTheme.colorScheme.tertiaryContainer
+                                )
+                            )
+                        }
+                    }
+                }
 
                 Row(
                     modifier = Modifier
@@ -738,7 +895,7 @@ private fun ModuleRepoCard(
                         } else {
                             Icon(
                                 imageVector = Icons.Default.CloudDownload,
-                                contentDescription = "Download",
+                                contentDescription = null,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -760,7 +917,6 @@ private fun ModuleRepoCard(
 @Composable
 private fun TopBar(
     onBack: () -> Unit = {},
-    onRefresh: () -> Unit = {},
     onMetaModuleClick: () -> Unit = {},
     onManageRepos: () -> Unit = {},
     scrollBehavior: TopAppBarScrollBehavior? = null
@@ -780,13 +936,10 @@ private fun TopBar(
         },
         actions = {
             IconButton(onClick = onManageRepos) {
-                Icon(Icons.Filled.Edit, contentDescription = "Manage Repositories")
+                Icon(Icons.Filled.Edit, contentDescription = null)
             }
             IconButton(onClick = onMetaModuleClick) {
-                Icon(Icons.Filled.SettingsSuggest, contentDescription = stringResource(id = R.string.module_repo_screen))
-            }
-            IconButton(onClick = onRefresh) {
-                Icon(Icons.Default.Sync, contentDescription = "Refresh")
+                Icon(Icons.Filled.SettingsSuggest, contentDescription = null)
             }
         },
         windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
@@ -797,24 +950,47 @@ private fun TopBar(
 private suspend fun fetchLatestReleaseInfo(repoUrl: String): ReleaseInfoModuleRepo? {
     return withContext(Dispatchers.IO) {
         try {
+            val stars = try {
+                val htmlConn = URL(repoUrl).openConnection() as java.net.HttpURLConnection
+                htmlConn.connectTimeout = NET_CONNECT_TIMEOUT_MS
+                htmlConn.readTimeout = NET_READ_TIMEOUT_MS
+                htmlConn.setRequestProperty("User-Agent", "KernelSU-Next/${BuildConfig.VERSION_CODE}")
+                htmlConn.setRequestProperty("Accept", "text/html")
+                val html = BufferedReader(InputStreamReader(htmlConn.inputStream)).use { it.readText() }
+                htmlConn.disconnect()
+                val titleMatch = """id="repo-stars-counter-star"[^>]*title="([^"]+)"""".toRegex()
+                    .find(html)?.groupValues?.get(1)
+                titleMatch?.replace(",", "")?.trim()?.toIntOrNull() ?: -1
+            } catch (e: Exception) {
+                e.printStackTrace()
+                -1
+            }
+
             val latestUrl = "$repoUrl/releases/latest"
             val connection = URL(latestUrl).openConnection() as java.net.HttpURLConnection
+            connection.connectTimeout = NET_CONNECT_TIMEOUT_MS
+            connection.readTimeout = NET_READ_TIMEOUT_MS
             connection.instanceFollowRedirects = false
-            connection.setRequestProperty("User-Agent", "KernelSU/${BuildConfig.VERSION_CODE}")
+            connection.setRequestProperty("User-Agent", "KernelSU-Next/${BuildConfig.VERSION_CODE}")
 
             val redirectUrl = connection.getHeaderField("Location")
             connection.disconnect()
 
-            if (redirectUrl == null) return@withContext null
+            if (redirectUrl == null) return@withContext ReleaseInfoModuleRepo(
+                version = "null",
+                zipUrl = "",
+                stars = stars
+            )
 
             val tagMatch = """/tag/([^/?\s]+)""".toRegex()
                 .find(redirectUrl)?.groupValues?.get(1)
-
-            if (tagMatch == null) return@withContext null
+                ?: return@withContext ReleaseInfoModuleRepo(version = "null", zipUrl = "", stars = stars)
 
             val releasePageUrl = "$repoUrl/releases/expanded_assets/$tagMatch"
             val pageConnection = URL(releasePageUrl).openConnection()
-            pageConnection.setRequestProperty("User-Agent", "KernelSU/${BuildConfig.VERSION_CODE}")
+            pageConnection.connectTimeout = NET_CONNECT_TIMEOUT_MS
+            pageConnection.readTimeout = NET_READ_TIMEOUT_MS
+            pageConnection.setRequestProperty("User-Agent", "KernelSU-Next/${BuildConfig.VERSION_CODE}")
 
             val pageHtml = BufferedReader(InputStreamReader(pageConnection.getInputStream())).use {
                 it.readText()
@@ -823,14 +999,11 @@ private suspend fun fetchLatestReleaseInfo(repoUrl: String): ReleaseInfoModuleRe
             val zipUrlMatch = """href="(/[^"]+/releases/download/[^"]+\.zip)"""".toRegex()
                 .find(pageHtml)?.groupValues?.get(1)
 
-            if (zipUrlMatch != null) {
-                return@withContext ReleaseInfoModuleRepo(
-                    version = tagMatch,
-                    zipUrl = "https://github.com$zipUrlMatch"
-                )
-            }
-
-            null
+            ReleaseInfoModuleRepo(
+                version = tagMatch,
+                zipUrl = if (zipUrlMatch != null) "https://github.com$zipUrlMatch" else "",
+                stars = stars
+            )
         } catch (e: Exception) {
             e.printStackTrace()
             null
@@ -840,7 +1013,8 @@ private suspend fun fetchLatestReleaseInfo(repoUrl: String): ReleaseInfoModuleRe
 
 data class ReleaseInfoModuleRepo(
     val version: String,
-    val zipUrl: String
+    val zipUrl: String,
+    val stars: Int = -1
 )
 
 @Preview

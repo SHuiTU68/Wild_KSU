@@ -46,6 +46,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import com.rifsxd.ksunext.ui.LocalNavBarEnabled
 import com.rifsxd.ksunext.ui.LocalScrollState
 import com.rifsxd.ksunext.ui.rememberScrollConnection
 import androidx.compose.ui.res.stringResource
@@ -112,10 +113,9 @@ fun ModuleScreen(navigator: DestinationsNavigator) {
         }
     }
 
-    val isSafeMode = Natives.isSafeMode
     val hasMagisk = hasMagisk()
 
-    val hideInstallButton = isSafeMode || hasMagisk
+    val hideInstallButton = hasMagisk
 
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior(rememberTopAppBarState())
 
@@ -148,6 +148,12 @@ fun ModuleScreen(navigator: DestinationsNavigator) {
 
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
 
+        // auto-detect: an AnyKernel3 zip picked here flashes as a kernel
+        if (uris.size == 1 && ZipUtils.isAnyKernel3Zip(context, uris.first())) {
+            navigator.navigate(FlashScreenDestination(FlashIt.FlashAnyKernel(uris.first())))
+            return@rememberLauncherForActivityResult
+        }
+
         viewModel.updateZipUris(uris)
 
         navigator.navigate(FlashScreenDestination(FlashIt.FlashModules(uris)))
@@ -157,7 +163,10 @@ fun ModuleScreen(navigator: DestinationsNavigator) {
 
     val listState = rememberLazyListState()
 
-    val navBarPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 112.dp
+    val scrollState = LocalScrollState.current
+    val navBarEnabled = LocalNavBarEnabled.current
+    val isNavBarHidden = (scrollState?.isScrollingDown?.value ?: false) || (navBarEnabled?.value == false)
+    val navBarPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + if (isNavBarHidden) 0.dp else 112.dp
 
     Scaffold(
         topBar = {
@@ -483,10 +492,12 @@ fun ModuleScreen(navigator: DestinationsNavigator) {
                     onClickModule = { id, name, hasWebUi ->
                         if (hasWebUi) {
                             webUILauncher.launch(
-                                Intent(context, WebUIActivity::class.java)
-                                    .setData("kernelsu://webui/$id".toUri())
-                                    .putExtra("id", id)
-                                    .putExtra("name", name)
+                                Intent(context, WebUIActivity::class.java).apply {
+                                    putExtra("is_internal_transition", true)
+                                    setData("kernelsu://webui/$id".toUri())
+                                    putExtra("id", id)
+                                    putExtra("name", name)
+                                }
                             )
                         }
                     },
@@ -536,8 +547,7 @@ private fun ModuleList(
 
     val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
-    val hasShownWarning =
-        rememberSaveable { mutableStateOf(prefs.getBoolean("has_shown_warning", false)) }
+    val developerOptionsEnabled = prefs.getBoolean("enable_developer_options", false)
 
     val loadingDialog = rememberLoadingDialog()
     val confirmDialog = rememberConfirmDialog()
@@ -620,10 +630,8 @@ private fun ModuleList(
             return
         }
 
-        val success = loadingDialog.withLoading {
-            withContext(Dispatchers.IO) {
-                uninstallModule(module.id)
-            }
+        val success = withContext(Dispatchers.IO) {
+            uninstallModule(module.id)
         }
 
         if (success) {
@@ -660,10 +668,8 @@ private fun ModuleList(
             return
         }
 
-        val success = loadingDialog.withLoading {
-            withContext(Dispatchers.IO) {
-                restoreModule(module.id)
-            }
+        val success = withContext(Dispatchers.IO) {
+            restoreModule(module.id)
         }
 
         if (success) {
@@ -675,28 +681,32 @@ private fun ModuleList(
             failedRestore.format(module.name)
         }
     }
+
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     PullToRefreshBox(
         modifier = boxModifier,
         isRefreshing = viewModel.isRefreshing,
         onRefresh = {
+            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
             viewModel.fetchModuleList()
         }
     ) {
-        val navBarPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 112.dp
+        val scrollState = LocalScrollState.current
+        val navBarEnabled = LocalNavBarEnabled.current
+        val isNavBarHidden = (scrollState?.isScrollingDown?.value ?: false) || (navBarEnabled?.value == false)
+        val navBarPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + if (isNavBarHidden) 0.dp else 112.dp
 
         LazyColumn(
             state = listState,
             modifier = modifier
                 .fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(16.dp),
-            contentPadding = remember {
-                PaddingValues(
-                    start = 16.dp,
-                    top = 16.dp,
-                    end = 16.dp,
-                    bottom = 16.dp + navBarPadding
-                )
-            }
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                top = 16.dp,
+                end = 16.dp,
+                bottom = 16.dp + navBarPadding
+            )
         ) {
             when {
                 viewModel.moduleList.isEmpty() -> {
@@ -733,10 +743,8 @@ private fun ModuleList(
                             },
                             onCheckChanged = {
                                 scope.launch {
-                                    val success = loadingDialog.withLoading {
-                                        withContext(Dispatchers.IO) {
-                                            toggleModule(module.id, !module.enabled)
-                                        }
+                                    val success = withContext(Dispatchers.IO) {
+                                        toggleModule(module.id, !module.enabled)
                                     }
                                     if (success) {
                                         viewModel.fetchModuleList()
@@ -770,9 +778,11 @@ private fun ModuleList(
                             onClick = {
                                 onClickModule(it.id, it.name, it.hasWebUi)
                             },
-                            expanded = expandedModuleId == module.id,
+                            expanded = if (developerOptionsEnabled) true else expandedModuleId == module.id,
                             onExpandToggle = {
-                                expandedModuleId = if (expandedModuleId == module.id) null else module.id
+                                if (!developerOptionsEnabled) {
+                                    expandedModuleId = if (expandedModuleId == module.id) null else module.id
+                                }
                             }
                         )
 
@@ -802,6 +812,7 @@ fun ModuleItem(
     onExpandToggle: () -> Unit,
 ) {
     val viewModel = viewModel<ModuleViewModel>()
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     var showMenu by remember { mutableStateOf(false) }
     var showShortcutDialog by remember { mutableStateOf(false) }
     var shortcutType by remember { mutableStateOf("") }
@@ -829,8 +840,6 @@ fun ModuleItem(
         return p
     }
     
-    val haptic = LocalHapticFeedback.current
-
     val context = LocalContext.current
 
     if (showShortcutDialog) {
@@ -945,8 +954,8 @@ fun ModuleItem(
             .combinedClickable(
                 onClick = onExpandToggle,
                 onLongClick = {
-                    showMenu = true
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    showMenu = true
                 }
             )
     ) {
@@ -1042,21 +1051,9 @@ fun ModuleItem(
             Column {
                 val interactionSource = remember { MutableInteractionSource() }
 
-                var developerOptionsEnabled by rememberSaveable {
-                    mutableStateOf(
-                        prefs.getBoolean("enable_developer_options", false)
-                    )
-                }
+                val developerOptionsEnabled = prefs.getBoolean("enable_developer_options", false)
 
                 val filterZygiskModules = Natives.isZygiskEnabled() || !module.zygiskRequired
-                
-                val zygiskImpl by produceState(key1 = module.id, initialValue = "") {
-                    value = withContext(Dispatchers.IO) { getZygiskImplementation("name") }
-                }
-                
-                LaunchedEffect(Unit) {
-                    developerOptionsEnabled = prefs.getBoolean("enable_developer_options", false)
-                }
 
                 Column(
                     modifier = Modifier
@@ -1076,93 +1073,6 @@ fun ModuleItem(
                         Column(
                             modifier = Modifier.fillMaxWidth(0.8f)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                LabelItem(
-                                    text = formatSize(module.size)
-                                )
-                                if (module.remove) {
-                                    LabelItem(
-                                        text = stringResource(R.string.uninstalled),
-                                        style = LabelItemDefaults.style.copy(
-                                            containerColor = MaterialTheme.colorScheme.errorContainer,
-                                            contentColor = MaterialTheme.colorScheme.onErrorContainer
-                                        )
-                                    )
-                                }
-                                if (!Natives.isZygiskEnabled() && module.zygiskRequired && !module.remove) {
-                                    LabelItem(
-                                        text = stringResource(R.string.zygisk_required),
-                                        style = LabelItemDefaults.style.copy(
-                                            containerColor = MaterialTheme.colorScheme.errorContainer,
-                                            contentColor = MaterialTheme.colorScheme.onErrorContainer
-                                        )
-                                    )
-                                }
-                                if (updateUrl.isNotEmpty() && !module.remove && !module.update) {
-                                    LabelItem(
-                                        text = stringResource(R.string.module_update_available),
-                                        style = LabelItemDefaults.style.copy(
-                                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer
-                                        )
-                                    )
-                                }
-                                if (!module.remove) {
-                                    if (module.update) {
-                                        LabelItem(
-                                            text = stringResource(R.string.module_updated),
-                                            style = LabelItemDefaults.style.copy(
-                                                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                                                contentColor = MaterialTheme.colorScheme.onTertiaryContainer
-                                            )
-                                        )
-                                    }
-                                }
-                                if (module.isMetaModule && !module.remove) {
-                                    LabelItem(
-                                        text = stringResource(R.string.meta_module),
-                                        style = LabelItemDefaults.style.copy(
-                                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                        )
-                                    )
-                                }
-                                if (zygiskImpl.isNotBlank() && zygiskImpl != "None" && module.name == zygiskImpl && !module.remove) {
-                                    LabelItem(
-                                        text = stringResource(R.string.zygisk),
-                                        style = LabelItemDefaults.style.copy(
-                                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                        )
-                                    )
-                                }
-                                if (module.enabled && !module.remove) {
-                                    if (module.hasWebUi && filterZygiskModules) {
-                                        LabelItem(
-                                            text = stringResource(R.string.webui),
-                                            style = LabelItemDefaults.style.copy(
-                                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                                            )
-                                        )
-                                    }
-                                    if (module.hasActionScript && filterZygiskModules) {
-                                        LabelItem(
-                                            text = stringResource(R.string.action),
-                                            style = LabelItemDefaults.style.copy(
-                                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                                            )
-                                        )
-                                    }
-                                }
-                            }
-
-                            Spacer(modifier = Modifier.height(8.dp))
-
                             Text(
                                 text = module.name,
                                 fontSize = MaterialTheme.typography.titleMedium.fontSize,
@@ -1223,7 +1133,7 @@ fun ModuleItem(
                             horizontalArrangement = Arrangement.End,
                         ) {
                             Switch(
-                                enabled = !module.update,
+                                enabled = !module.update && !module.remove,
                                 checked = module.enabled,
                                 onCheckedChange = onCheckChanged,
                                 interactionSource = if (!module.hasWebUi) interactionSource else null
@@ -1243,6 +1153,93 @@ fun ModuleItem(
                         maxLines = 3,
                         textDecoration = textDecoration
                     )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        LabelItem(
+                            text = formatSize(module.size)
+                        )
+                        if (module.remove) {
+                            LabelItem(
+                                text = stringResource(R.string.uninstalled),
+                                style = LabelItemDefaults.style.copy(
+                                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                                    contentColor = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            )
+                        }
+                        if (!Natives.isZygiskEnabled() && module.zygiskRequired && !module.remove) {
+                            LabelItem(
+                                text = stringResource(R.string.zygisk_required),
+                                style = LabelItemDefaults.style.copy(
+                                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                                    contentColor = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            )
+                        }
+                        if (module.isMetaModule && !module.remove) {
+                            LabelItem(
+                                text = stringResource(R.string.meta_module),
+                                style = LabelItemDefaults.style.copy(
+                                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            )
+                        }
+                        if (module.isZygisk && !module.remove) {
+                            LabelItem(
+                                text = stringResource(R.string.zygisk),
+                                style = LabelItemDefaults.style.copy(
+                                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            )
+                        }
+                        if (module.enabled && !module.remove) {
+                            if (module.hasWebUi && filterZygiskModules) {
+                                LabelItem(
+                                    text = stringResource(R.string.webui),
+                                    style = LabelItemDefaults.style.copy(
+                                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                )
+                            }
+                            if (module.hasActionScript && filterZygiskModules) {
+                                LabelItem(
+                                    text = stringResource(R.string.action),
+                                    style = LabelItemDefaults.style.copy(
+                                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                )
+                            }
+                        }
+                        if (updateUrl.isNotEmpty() && !module.remove && !module.update) {
+                            LabelItem(
+                                text = stringResource(R.string.module_update_available),
+                                style = LabelItemDefaults.style.copy(
+                                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                                )
+                            )
+                        }
+                        if (!module.remove) {
+                            if (module.update) {
+                                LabelItem(
+                                    text = stringResource(R.string.module_updated),
+                                    style = LabelItemDefaults.style.copy(
+                                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                                    )
+                                )
+                            }
+                        }
+                    }
 
                     Spacer(modifier = Modifier.height(2.dp))
 
@@ -1324,7 +1321,7 @@ fun ModuleItem(
                                             val intent = Intent(Intent.ACTION_VIEW, donateUrl.toUri())
                                             ctx.startActivity(intent)
                                         } catch (e: Exception) {
-                                            Toast.makeText(ctx, "Invalid donate url", Toast.LENGTH_SHORT).show()
+                                            Toast.makeText(ctx, ctx.getString(R.string.module_invalid_donate_url), Toast.LENGTH_SHORT).show()
                                         }
                                     },
                                     contentPadding = ButtonDefaults.TextButtonContentPadding
@@ -1458,7 +1455,8 @@ fun ModuleItemPreview() {
         isMetaModule = false,
         actionIconPath = null,
         webUiIconPath = null,
-        donate = ""
+        donate = "",
+        isZygisk = false,
     )
     ModuleItem(
         EmptyDestinationsNavigator,

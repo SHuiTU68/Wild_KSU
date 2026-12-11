@@ -10,10 +10,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.FileDownload
-import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -26,6 +25,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.rifsxd.ksunext.ui.LocalNavBarEnabled
 import com.rifsxd.ksunext.ui.LocalScrollState
 import com.rifsxd.ksunext.ui.rememberScrollConnection
 import androidx.compose.ui.res.stringResource
@@ -58,6 +58,9 @@ import java.io.InputStreamReader
 import java.net.URL
 import android.content.Intent
 
+private const val NET_CONNECT_TIMEOUT_MS = 15_000
+private const val NET_READ_TIMEOUT_MS = 15_000
+
 data class MetaModule(
     val id: String,
     val name: String,
@@ -69,6 +72,7 @@ data class MetaModule(
     val visibility: Int = 1,
     val latestVersion: String = "",
     val downloadUrl: String = "",
+    val stars: Int = -1,
     val isLoading: Boolean = true
 )
 
@@ -100,10 +104,14 @@ fun MetaModuleScreen(navigator: DestinationsNavigator) {
     val snackBarHost = LocalSnackbarHost.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
 
     val isManager = Natives.isManager
     val ksuVersion = if (isManager) Natives.version else null
-    val navBarPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 112.dp
+    val scrollState = LocalScrollState.current
+    val navBarEnabled = LocalNavBarEnabled.current
+    val isNavBarHidden = (scrollState?.isScrollingDown?.value ?: false) || (navBarEnabled?.value == false)
+    val navBarPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + if (isNavBarHidden) 0.dp else 112.dp
     val modulesJsonUrl = "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next-Modules-Repo/refs/heads/main/meta_modules.json"
 
     var moduleState by remember { mutableStateOf<MetaModuleState>(MetaModuleState.Loading) }
@@ -125,7 +133,9 @@ fun MetaModuleScreen(navigator: DestinationsNavigator) {
         return withContext(Dispatchers.IO) {
             try {
                 val conn = URL(jsonUrl).openConnection() as java.net.HttpURLConnection
-                conn.setRequestProperty("User-Agent", "KernelSU/${BuildConfig.VERSION_CODE}")
+                conn.connectTimeout = NET_CONNECT_TIMEOUT_MS
+                conn.readTimeout = NET_READ_TIMEOUT_MS
+                conn.setRequestProperty("User-Agent", "KernelSU-Next/${BuildConfig.VERSION_CODE}")
                 val text = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
                 conn.disconnect()
 
@@ -159,7 +169,7 @@ fun MetaModuleScreen(navigator: DestinationsNavigator) {
             val baseList = withContext(Dispatchers.IO) { fetchMetaModulesFromJson(modulesJsonUrl) }
 
             if (baseList == null) {
-                moduleState = MetaModuleState.Error("Failed to load module list")
+                moduleState = MetaModuleState.Error(context.getString(R.string.metamodule_load_failed))
                 return
             }
 
@@ -167,7 +177,7 @@ fun MetaModuleScreen(navigator: DestinationsNavigator) {
             val visibleModules = baseList.filter { it.visibility == 1 }
 
             moduleState = MetaModuleState.Success(
-                visibleModules.map { it.copy(latestVersion = "", downloadUrl = "", isLoading = true) }
+                visibleModules.map { it.copy(latestVersion = "", downloadUrl = "", stars = -1, isLoading = true) }
             )
 
             kotlinx.coroutines.coroutineScope {
@@ -178,6 +188,7 @@ fun MetaModuleScreen(navigator: DestinationsNavigator) {
                             val updated = baseModule.copy(
                                 latestVersion = releaseInfo?.version ?: "null",
                                 downloadUrl = releaseInfo?.zipUrl ?: "",
+                                stars = releaseInfo?.stars ?: -1,
                                 isLoading = false
                             )
 
@@ -189,7 +200,7 @@ fun MetaModuleScreen(navigator: DestinationsNavigator) {
                                 moduleState = MetaModuleState.Success(mutable)
                             }
                         } catch (e: Exception) {
-                            val updated = baseModule.copy(latestVersion = "null", downloadUrl = "", isLoading = false)
+                            val updated = baseModule.copy(latestVersion = "null", downloadUrl = "", stars = -1, isLoading = false)
                             val current = moduleState
                             if (current is MetaModuleState.Success) {
                                 val mutable = current.modules.toMutableList()
@@ -202,7 +213,7 @@ fun MetaModuleScreen(navigator: DestinationsNavigator) {
                 }
             }
         } catch (e: Exception) {
-            moduleState = MetaModuleState.Error(e.message ?: "Unknown error")
+            moduleState = MetaModuleState.Error(e.message ?: context.getString(R.string.unknown_error))
         }
     }
 
@@ -216,12 +227,6 @@ fun MetaModuleScreen(navigator: DestinationsNavigator) {
         topBar = {
             TopBar(
                 onBack = dropUnlessResumed { navigator.popBackStack() },
-                onRefresh = {
-                    scope.launch {
-                        moduleState = MetaModuleState.Loading
-                        loadModules()
-                    }
-                },
                 scrollBehavior = scrollBehavior
             )
         },
@@ -246,61 +251,75 @@ fun MetaModuleScreen(navigator: DestinationsNavigator) {
                 
                 // Sort modules alphabetically by name (A to Z)
                 val sortedModules = state.modules.sortedBy { it.name.lowercase() }
-                
-                LazyColumn(
+                val isRefreshing = moduleState is MetaModuleState.Loading
+
+                PullToRefreshBox(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(paddingValues)
-                        .let { modifier ->
-                            if (bottomBarScrollConnection != null) {
-                                modifier
-                                    .nestedScroll(bottomBarScrollConnection)
-                                    .nestedScroll(scrollBehavior.nestedScrollConnection)
-                            } else {
-                                modifier.nestedScroll(scrollBehavior.nestedScrollConnection)
-                            }
-                        },
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp + navBarPadding),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    items(sortedModules) { module ->
-                        val isInstalled = installedIds.contains(module.id)
-                        val isThisModuleDownloading = downloadingModuleId == module.id
-                        
-                        val isInstallEnabled = when {
-                            downloadingModuleId != null && !isThisModuleDownloading -> false
-                            isInstalled -> true
-                            hasInstalledMetaModule -> false
-                            else -> true
+                        .padding(paddingValues),
+                    isRefreshing = isRefreshing,
+                    onRefresh = {
+                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                        scope.launch {
+                            moduleState = MetaModuleState.Loading
+                            loadModules()
                         }
-
-                        MetaModuleCard(
-                            module = module,
-                            isInstalled = isInstalled,
-                            isInstallEnabled = isInstallEnabled,
-                            isDownloading = isThisModuleDownloading,
-                            onCardClick = {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(module.repoUrl))
-                                context.startActivity(intent)
+                    }
+                ) {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .let { modifier ->
+                                if (bottomBarScrollConnection != null) {
+                                    modifier
+                                        .nestedScroll(bottomBarScrollConnection)
+                                        .nestedScroll(scrollBehavior.nestedScrollConnection)
+                                } else {
+                                    modifier.nestedScroll(scrollBehavior.nestedScrollConnection)
+                                }
                             },
-                            onDownload = { selectedModule ->
-                                downloadingModuleId = selectedModule.id
-                                scope.launch {
-                                    try {
-                                        val fileName = "${selectedModule.name.replace(" ", "_")}_${selectedModule.latestVersion.replace("/", "_")}.zip"
-                                        download(
-                                            context,
-                                            selectedModule.downloadUrl,
-                                            fileName,
-                                            "Downloading ${selectedModule.name}"
-                                        )
-                                    } catch (e: Exception) {
-                                        snackBarHost.showSnackbar("Error downloading module: ${e.message}")
-                                        downloadingModuleId = null
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp + navBarPadding),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        items(sortedModules) { module ->
+                            val isInstalled = installedIds.contains(module.id)
+                            val isThisModuleDownloading = downloadingModuleId == module.id
+                            
+                            val isInstallEnabled = when {
+                                downloadingModuleId != null && !isThisModuleDownloading -> false
+                                isInstalled -> true
+                                hasInstalledMetaModule -> false
+                                else -> true
+                            }
+
+                            MetaModuleCard(
+                                module = module,
+                                isInstalled = isInstalled,
+                                isInstallEnabled = isInstallEnabled,
+                                isDownloading = isThisModuleDownloading,
+                                onCardClick = {
+                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(module.repoUrl))
+                                    context.startActivity(intent)
+                                },
+                                onDownload = { selectedModule ->
+                                    downloadingModuleId = selectedModule.id
+                                    scope.launch {
+                                        try {
+                                            val fileName = "${selectedModule.name.replace(" ", "_")}_${selectedModule.latestVersion.replace("/", "_")}.zip"
+                                            download(
+                                                context,
+                                                selectedModule.downloadUrl,
+                                                fileName,
+                                                context.getString(R.string.repo_download_progress, selectedModule.name)
+                                            )
+                                        } catch (e: Exception) {
+                                            snackBarHost.showSnackbar(context.getString(R.string.repo_download_error, e.message.orEmpty()))
+                                            downloadingModuleId = null
+                                        }
                                     }
                                 }
-                            }
-                        )
+                            )
+                        }
                     }
                 }
             }
@@ -411,33 +430,9 @@ private fun MetaModuleCard(
                     .fillMaxWidth()
                     .padding(22.dp, 18.dp, 22.dp, 12.dp)
             ) {
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    if (module.license.isNotEmpty()) {
-                        LabelItem(
-                            text = module.license,
-                            style = LabelItemDefaults.style.copy(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                    }
+                val hasLicense = module.license.isNotEmpty()
+                val hasStars = !module.isLoading && module.stars >= 0
 
-                    if (isInstalled) {
-                        LabelItem(
-                            text = stringResource(R.string.installed),
-                            style = LabelItemDefaults.style.copy(
-                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                            )
-                        )
-                    }
-                }
-
-                if (module.license.isNotEmpty() || isInstalled) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                }
-                
                 Row(
                     modifier = Modifier
                         .fillMaxWidth(),
@@ -465,6 +460,82 @@ private fun MetaModuleCard(
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(top = 8.dp)
                 )
+
+                if (hasLicense || hasStars || isInstalled) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (hasLicense) {
+                            LabelItem(
+                                icon = {
+                                    Icon(
+                                        tint = LabelItemDefaults.style.contentColor,
+                                        imageVector = Icons.Filled.LocalOffer,
+                                        contentDescription = null
+                                    )
+                                },
+                                text = {
+                                    Text(
+                                        text = module.license,
+                                        style = LabelItemDefaults.style.textStyle.copy(
+                                            color = LabelItemDefaults.style.contentColor,
+                                        )
+                                    )
+                                }
+                            )
+                        }
+                        if (isInstalled) {
+                            LabelItem(
+                                icon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.Check,
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        contentDescription = null
+                                    )
+                                },
+                                text = {
+                                    Text(
+                                        text = stringResource(R.string.installed),
+                                        style = LabelItemDefaults.style.textStyle.copy(
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        )
+                                    )
+                                },
+                                style = LabelItemDefaults.style.copy(
+                                    containerColor = MaterialTheme.colorScheme.secondaryContainer
+                                )
+                            )
+                        }
+                        if (hasStars) {
+                            val starsText = when {
+                                module.stars >= 1_000 -> "${"%.1f".format(module.stars / 1000.0)}k"
+                                else -> "${module.stars}"
+                            }
+                            LabelItem(
+                                icon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.Star,
+                                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        contentDescription = null
+                                    )
+                                },
+                                text = {
+                                    Text(
+                                        text = starsText,
+                                        style = LabelItemDefaults.style.textStyle.copy(
+                                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        )
+                                    )
+                                },
+                                style = LabelItemDefaults.style.copy(
+                                    containerColor = MaterialTheme.colorScheme.tertiaryContainer
+                                )
+                            )
+                        }
+                    }
+                }
 
                 Row(
                     modifier = Modifier
@@ -501,7 +572,7 @@ private fun MetaModuleCard(
                         } else {
                             Icon(
                                 imageVector = Icons.Default.CloudDownload,
-                                contentDescription = "Download",
+                                contentDescription = null,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -523,7 +594,6 @@ private fun MetaModuleCard(
 @Composable
 private fun TopBar(
     onBack: () -> Unit = {},
-    onRefresh: () -> Unit = {},
     scrollBehavior: TopAppBarScrollBehavior? = null
 ) {
     TopAppBar(
@@ -539,11 +609,6 @@ private fun TopBar(
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
             }
         },
-        actions = {
-            IconButton(onClick = onRefresh) {
-                Icon(Icons.Default.Sync, contentDescription = "Refresh")
-            }
-        },
         windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
         scrollBehavior = scrollBehavior
     )
@@ -552,40 +617,61 @@ private fun TopBar(
 private suspend fun fetchLatestReleaseInfo(repoUrl: String): ReleaseInfo? {
     return withContext(Dispatchers.IO) {
         try {
+            val stars = try {
+                val htmlConn = URL(repoUrl).openConnection() as java.net.HttpURLConnection
+                htmlConn.connectTimeout = NET_CONNECT_TIMEOUT_MS
+                htmlConn.readTimeout = NET_READ_TIMEOUT_MS
+                htmlConn.setRequestProperty("User-Agent", "KernelSU-Next/${BuildConfig.VERSION_CODE}")
+                htmlConn.setRequestProperty("Accept", "text/html")
+                val html = BufferedReader(InputStreamReader(htmlConn.inputStream)).use { it.readText() }
+                htmlConn.disconnect()
+                val titleMatch = """id="repo-stars-counter-star"[^>]*title="([^"]+)"""".toRegex()
+                    .find(html)?.groupValues?.get(1)
+                titleMatch?.replace(",", "")?.trim()?.toIntOrNull() ?: -1
+            } catch (e: Exception) {
+                e.printStackTrace()
+                -1
+            }
+
+            // ── Latest release ZIP ───────────────────────────────────────────
             val latestUrl = "$repoUrl/releases/latest"
             val connection = URL(latestUrl).openConnection() as java.net.HttpURLConnection
+            connection.connectTimeout = NET_CONNECT_TIMEOUT_MS
+            connection.readTimeout = NET_READ_TIMEOUT_MS
             connection.instanceFollowRedirects = false
-            connection.setRequestProperty("User-Agent", "KernelSU/${BuildConfig.VERSION_CODE}")
-            
+            connection.setRequestProperty("User-Agent", "KernelSU-Next/${BuildConfig.VERSION_CODE}")
+
             val redirectUrl = connection.getHeaderField("Location")
             connection.disconnect()
-            
-            if (redirectUrl == null) return@withContext null
-            
+
+            if (redirectUrl == null) return@withContext ReleaseInfo(
+                version = "null",
+                zipUrl = "",
+                stars = stars
+            )
+
             val tagMatch = """/tag/([^/?\s]+)""".toRegex()
                 .find(redirectUrl)?.groupValues?.get(1)
-            
-            if (tagMatch == null) return@withContext null
-            
+                ?: return@withContext ReleaseInfo(version = "null", zipUrl = "", stars = stars)
+
             val releasePageUrl = "$repoUrl/releases/expanded_assets/$tagMatch"
             val pageConnection = URL(releasePageUrl).openConnection()
-            pageConnection.setRequestProperty("User-Agent", "KernelSU/${BuildConfig.VERSION_CODE}")
-            
+            pageConnection.connectTimeout = NET_CONNECT_TIMEOUT_MS
+            pageConnection.readTimeout = NET_READ_TIMEOUT_MS
+            pageConnection.setRequestProperty("User-Agent", "KernelSU-Next/${BuildConfig.VERSION_CODE}")
+
             val pageHtml = BufferedReader(InputStreamReader(pageConnection.getInputStream())).use {
                 it.readText()
             }
-        
+
             val zipUrlMatch = """href="(/[^"]+/releases/download/[^"]+\.zip)"""".toRegex()
                 .find(pageHtml)?.groupValues?.get(1)
-            
-            if (zipUrlMatch != null) {
-                return@withContext ReleaseInfo(
-                    version = tagMatch,
-                    zipUrl = "https://github.com$zipUrlMatch"
-                )
-            }
-            
-            null
+
+            ReleaseInfo(
+                version = tagMatch,
+                zipUrl = if (zipUrlMatch != null) "https://github.com$zipUrlMatch" else "",
+                stars = stars
+            )
         } catch (e: Exception) {
             e.printStackTrace()
             null
@@ -595,7 +681,8 @@ private suspend fun fetchLatestReleaseInfo(repoUrl: String): ReleaseInfo? {
 
 data class ReleaseInfo(
     val version: String,
-    val zipUrl: String
+    val zipUrl: String,
+    val stars: Int = -1
 )
 
 @Preview

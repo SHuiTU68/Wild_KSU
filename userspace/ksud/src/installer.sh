@@ -236,6 +236,10 @@ api_level_arch_detect() {
     ARCH=x64
     ABI32=x86
     IS64BIT=true
+  elif [ "$ABI" = "riscv64" ]; then
+    ARCH=riscv64
+    ABI32=
+    IS64BIT=true
   else
     ARCH=arm
     ABI=armeabi-v7a
@@ -403,7 +407,7 @@ install_module() {
     set_permissions
   else
     print_title "$MODNAME" "by $MODAUTH"
-    print_title "Powered by KernelSU Next"
+    print_title "Powered by KernelSU-Next"
 
     unzip -o "$ZIPFILE" customize.sh -d $MODPATH >&2
 

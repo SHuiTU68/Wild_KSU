@@ -14,6 +14,7 @@ import com.rifsxd.ksunext.ui.util.HanziToPinyin
 import com.rifsxd.ksunext.ui.util.getModuleSize
 import com.rifsxd.ksunext.ui.util.listModules
 import com.rifsxd.ksunext.ui.util.zygiskRequired
+import com.rifsxd.ksunext.ui.util.isZygiskImpl
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -48,6 +49,7 @@ class ModuleViewModel : ViewModel() {
         val zygiskRequired: Boolean,
         val isMetaModule: Boolean,
         val donate: String,
+        val isZygisk: Boolean,
     )
 
     data class ModuleUpdateInfo(
@@ -150,6 +152,8 @@ class ModuleViewModel : ViewModel() {
                                 obj.optInt("metamodule") != 0 ||
                                 obj.optBoolean("metamodule")
 
+                            val isZygisk = isZygiskImpl(moduleDir)
+
 
                             ModuleInfo(
                                 id,
@@ -168,7 +172,8 @@ class ModuleViewModel : ViewModel() {
                                 obj.optString("banner"),
                                 zygiskRequired,
                                 metaModule,
-                                obj.optString("donate")
+                                obj.optString("donate"),
+                                isZygisk
                             )
                         }.toList()
                     isNeedRefresh = false

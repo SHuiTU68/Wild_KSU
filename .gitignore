@@ -1,7 +1,15 @@
-.idea
-.vscode
+# --- Wild KSU ---
 *.rej
 *.orig
 *.patch
 susfs4ksu
 Baseband-guard
+# --- KernelSU-Next upstream ---
+CLAUDE.md
+AGENTS.md
+.DS_Store
+/userspace/ksud/.lkm_image_bootstrap.o
+# signing material (never commit)
+*.jks
+*.keystore
+manager/sign.properties

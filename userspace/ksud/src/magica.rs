@@ -1,4 +1,3 @@
-use crate::assets;
 use adb_client::ADBDeviceExt;
 use adb_client::tcp::ADBTcpDevice;
 use anyhow::{Context, Result, bail};
@@ -13,18 +12,15 @@ fn enable_adb_root(port: u16) -> Result<()> {
         "must be run as root"
     );
 
-    let resetprop_path = "/dev/resetprop";
-    info!("Extracting resetprop to {resetprop_path}");
-    assets::copy_assets_to_file("resetprop", resetprop_path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(resetprop_path, std::fs::Permissions::from_mode(0o755))?;
-    }
+    // resetprop is built into ksud since upstream v3.4.x (the standalone asset is gone),
+    // so drive it through the `resetprop` multicall entry of our own binary.
+    let self_exe = std::env::current_exe().context("Failed to get self exe path")?;
+    let resetprop = self_exe.to_string_lossy().into_owned();
+    let resetprop_path = resetprop.as_str();
 
     let debuggable_context = {
         let output = Command::new(resetprop_path)
-            .args(["-Z", "ro.debuggable"])
+            .args(["resetprop", "-Z", "ro.debuggable"])
             .output()
             .context("Failed to run resetprop -Z ro.debuggable")?;
         String::from_utf8_lossy(&output.stdout).trim().to_string()
@@ -33,7 +29,7 @@ fn enable_adb_root(port: u16) -> Result<()> {
 
     let adb_secure_context = {
         let output = Command::new(resetprop_path)
-            .args(["-Z", "ro.adb.secure"])
+            .args(["resetprop", "-Z", "ro.adb.secure"])
             .output()
             .context("Failed to run resetprop -Z ro.adb.secure")?;
         String::from_utf8_lossy(&output.stdout).trim().to_string()
@@ -49,8 +45,8 @@ fn enable_adb_root(port: u16) -> Result<()> {
         ("chmod", &["0644", props_serial]),
         ("chmod", &["0644", &debuggable_context]),
         ("chmod", &["0644", &adb_secure_context]),
-        (resetprop_path, &["-n", "ro.debuggable", "1"]),
-        (resetprop_path, &["-n", "ro.adb.secure", "0"]),
+        (resetprop_path, &["resetprop", "-n", "ro.debuggable", "1"]),
+        (resetprop_path, &["resetprop", "-n", "ro.adb.secure", "0"]),
         ("chmod", &["0444", props_serial]),
         ("chmod", &["0444", &debuggable_context]),
         ("chmod", &["0444", &adb_secure_context]),
@@ -75,14 +71,15 @@ fn enable_adb_root(port: u16) -> Result<()> {
 
 pub fn disable_adb_root() -> Result<()> {
     // We have full root now, no need to chmod
-    let resetprop_path = "/dev/resetprop";
+    let self_exe = std::env::current_exe().context("Failed to get self exe path")?;
+    let resetprop = self_exe.to_string_lossy().into_owned();
+    let resetprop_path = resetprop.as_str();
 
     let commands: &[(&str, &[&str])] = &[
-        (resetprop_path, &["-n", "ro.debuggable", "0"]),
-        (resetprop_path, &["-n", "ro.adb.secure", "1"]),
-        (resetprop_path, &["--delete", "service.adb.root"]),
-        (resetprop_path, &["--delete", "service.adb.tcp.port"]),
-        ("rm", &[resetprop_path]),
+        (resetprop_path, &["resetprop", "-n", "ro.debuggable", "0"]),
+        (resetprop_path, &["resetprop", "-n", "ro.adb.secure", "1"]),
+        (resetprop_path, &["resetprop", "--delete", "service.adb.root"]),
+        (resetprop_path, &["resetprop", "--delete", "service.adb.tcp.port"]),
         ("setprop", &["ctl.restart", "adbd"]),
     ];
 

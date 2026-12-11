@@ -12,7 +12,9 @@ import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.system.Os
 import android.util.Log
+import com.rifsxd.ksunext.BuildConfig
 import com.rifsxd.ksunext.Natives
+import com.rifsxd.ksunext.R
 import com.rifsxd.ksunext.ksuApp
 import com.topjohnwu.superuser.CallbackList
 import com.topjohnwu.superuser.Shell
@@ -88,9 +90,9 @@ fun createRootShell(globalMnt: Boolean = false): Shell {
     }
 }
 
-fun execKsud(args: String, newShell: Boolean = false): Boolean {
+fun execKsud(args: String, newShell: Boolean = false, globalMnt: Boolean = false): Boolean {
     return if (newShell) {
-        withNewRootShell {
+        withNewRootShell(globalMnt = globalMnt) {
             ShellUtils.fastCmdResult(this, "${getKsuDaemonPath()} $args")
         }
     } else {
@@ -106,19 +108,24 @@ suspend fun getFeatureStatus(feature: String): String = withContext(Dispatchers.
     out.firstOrNull()?.trim().orEmpty()
 }
 
-suspend fun getFeaturePersistValue(feature: String): Long? = withContext(Dispatchers.IO) {
+suspend fun getFeaturePersistValue(feature: String): Long? = readFeatureValue("--config $feature")
+
+// Current value in kernel
+suspend fun getFeatureValue(feature: String): Long? = readFeatureValue(feature)
+
+private suspend fun readFeatureValue(args: String): Long? = withContext(Dispatchers.IO) {
     val shell = createRootShell(true)
     
     val out = shell.newJob()
-        .add("${getKsuDaemonPath()} feature get --config $feature").to(ArrayList<String>(), null).exec().out
+        .add("${getKsuDaemonPath()} feature get $args").to(ArrayList<String>(), null).exec().out
     val valueLine = out.firstOrNull { it.trim().startsWith("Value:") } ?: return@withContext null
     valueLine.substringAfter("Value:").trim().toLongOrNull()
 }
 
 fun install() {
     val start = SystemClock.elapsedRealtime()
-    val magiskboot = File(ksuApp.applicationInfo.nativeLibraryDir, "libmagiskboot.so").absolutePath
-    val result = execKsud("install --magiskboot $magiskboot", true)
+    val libadbroot = File(ksuApp.applicationInfo.nativeLibraryDir, "libadbroot.so").absolutePath
+    val result = execKsud("install --libadbroot $libadbroot", true)
     Log.w(TAG, "install result: $result, cost: ${SystemClock.elapsedRealtime() - start}ms")
 }
 
@@ -280,16 +287,14 @@ fun runModuleAction(
 fun restoreBoot(
     onStdout: (String) -> Unit, onStderr: (String) -> Unit
 ): FlashResult {
-    val magiskboot = File(ksuApp.applicationInfo.nativeLibraryDir, "libmagiskboot.so")
-    val result = flashWithIO("${getKsuDaemonPath()} boot-restore -f --magiskboot $magiskboot", onStdout, onStderr)
+    val result = flashWithIO("${getKsuDaemonPath()} boot-restore -f", onStdout, onStderr)
     return FlashResult(result)
 }
 
 fun uninstallPermanently(
     onStdout: (String) -> Unit, onStderr: (String) -> Unit
 ): FlashResult {
-    val magiskboot = File(ksuApp.applicationInfo.nativeLibraryDir, "libmagiskboot.so")
-    val result = flashWithIO("${getKsuDaemonPath()} uninstall --magiskboot $magiskboot", onStdout, onStderr)
+    val result = flashWithIO("${getKsuDaemonPath()} uninstall --package-name ${BuildConfig.APPLICATION_ID}", onStdout, onStderr)
     return FlashResult(result)
 }
 
@@ -300,13 +305,48 @@ sealed class LkmSelection : Parcelable {
     data object KmiNone : LkmSelection()
 }
 
+// A single module name as accepted by ksud's --block-module parser.
+private fun isValidBlockModuleName(name: String): Boolean =
+    name.isNotEmpty() && name.length <= 64 &&
+        name.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '_' }
+
+/** Parse the comma-separated block-modules field into the non-empty names. */
+fun parseBlockModules(input: String): List<String> =
+    input.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+
+// The kernel copies the block_modules= value into a 256-byte buffer, leaving
+// 255 bytes; a longer list would be silently truncated, leaving some modules
+// unblocked. Reject it here too.
+private const val MAX_BLOCK_MODULES_LEN = 255
+
+/** Whether every name in the block-modules field is valid (empty is valid). */
+fun isBlockModulesValid(input: String): Boolean {
+    val names = parseBlockModules(input)
+    return names.all(::isValidBlockModuleName) &&
+        names.joinToString(",").length <= MAX_BLOCK_MODULES_LEN
+}
+
+// Known vendor anti-root kernel modules that `--block-module` is meant for.
+private val KNOWN_BLOCKABLE_MODULES = listOf(
+    "vr", "vklp", "oplus_secure_guard", "oplus_secure_guard_new", "mkp"
+)
+
+// Return the known anti-root modules currently loaded on this device (per
+// /proc/modules), so the install screen can pre-fill only the relevant ones.
+suspend fun getLoadedBlockableModules(): List<String> = withContext(Dispatchers.IO) {
+    val shell = createRootShell(true)
+    val out = shell.newJob().add("cat /proc/modules").to(ArrayList(), null).exec().out
+    val loaded = out.mapNotNull { it.trim().substringBefore(' ').takeIf(String::isNotBlank) }.toHashSet()
+    KNOWN_BLOCKABLE_MODULES.filter { it in loaded }
+}
+
 fun installBoot(
     bootUri: Uri?,
     lkm: LkmSelection,
     ota: Boolean,
     allowShell: Boolean,
-    enableAdbd: Boolean,
-    noInstall: Boolean,
+    enableAdb: Boolean,
+    blockModules: String = "",
     onStdout: (String) -> Unit,
     onStderr: (String) -> Unit,
 ): FlashResult {
@@ -323,24 +363,28 @@ fun installBoot(
         }
     }
 
-    val magiskboot = File(ksuApp.applicationInfo.nativeLibraryDir, "libmagiskboot.so")
-    var cmd = "boot-patch --magiskboot ${magiskboot.absolutePath}"
-
-    if (allowShell) {
-        cmd += " --allow-shell"
-    }
-    if (enableAdbd) {
-        cmd += " --enable-adbd"
-    }
-    if (noInstall) {
-        cmd += " --no-install"
-    }
+    var cmd = "boot-patch"
 
     cmd += if (bootFile == null) {
         // no boot.img, use -f to flash
         " -f"
     } else {
         " -b ${bootFile.absolutePath}"
+    }
+
+    if (allowShell) {
+        cmd += " --allow-shell"
+    }
+
+    if (enableAdb) {
+        cmd += " --enable-adbd"
+    }
+
+    // Names are validated in the UI before install; pass them through without
+    // mutating. Drop the flag entirely (never inject) if anything slips through.
+    val names = parseBlockModules(blockModules)
+    if (names.isNotEmpty() && names.all(::isValidBlockModuleName)) {
+        cmd += " --block-module ${names.joinToString(",")}"
     }
 
     if (ota) {
@@ -391,10 +435,12 @@ fun installBoot(
 }
 
 fun reboot(reason: String = "") {
-    if (reason == "soft_reboot") {
-        ShellUtils.fastCmdResult("setprop ctl.restart zygote")
+    if (reason == "soft-reboot") {
+        // ksud (userspace)
+        com.rifsxd.ksunext.ui.util.execKsud("soft-reboot", true, true)
         return
     }
+
     if (reason == "recovery") {
         // KEYCODE_POWER = 26, hide incorrect "Factory data reset" message
         ShellUtils.fastCmdResult("/system/bin/input keyevent 26")
@@ -563,6 +609,49 @@ suspend fun getSupportedKmis(): List<String> = withContext(Dispatchers.IO) {
     out.filter { it.isNotBlank() }.map { it.trim() }
 }
 
+fun loadSusfsGuardLkm(kmi: String? = null): Boolean {
+    val args = buildString {
+        append("susfs load")
+        if (kmi != null) {
+            require(kmi.matches(Regex("[A-Za-z0-9._-]+"))) { "Invalid KMI: $kmi" }
+            append(" --kmi ")
+            append(kmi)
+        }
+    }
+    return execKsud(args, newShell = true, globalMnt = true)
+}
+
+fun unloadSusfsGuardLkm(): Boolean =
+    execKsud("susfs unload", newShell = true, globalMnt = true)
+
+suspend fun isSusfsGuardLkmLoaded(): Boolean = withContext(Dispatchers.IO) {
+    createRootShell(true).newJob()
+        .add("test -d /sys/module/susfs_guard_lkm")
+        .exec()
+        .isSuccess
+}
+
+suspend fun getSusfsAutoLoadEnabled(): Boolean = withContext(Dispatchers.IO) {
+    val shell = createRootShell(true)
+    val result = shell.newJob()
+        .add("${getKsuDaemonPath()} susfs autoload status")
+        .to(ArrayList<String>(), null)
+        .exec()
+    result.isSuccess && result.out.any { it.trim() == "enabled" }
+}
+
+fun setSusfsAutoLoadEnabled(enabled: Boolean, fallbackKmi: String? = null): Boolean {
+    val args = if (enabled) {
+        require(fallbackKmi != null && fallbackKmi.matches(Regex("[A-Za-z0-9._-]+"))) {
+            "A valid KMI is required to enable SUSFS auto-load"
+        }
+        "susfs autoload enable --kmi $fallbackKmi"
+    } else {
+        "susfs autoload disable"
+    }
+    return execKsud(args, newShell = true, globalMnt = true)
+}
+
 suspend fun isAbDevice(): Boolean = withContext(Dispatchers.IO) {
     val cmd = "boot-info is-ab-device"
     ShellUtils.fastCmd("${getKsuDaemonPath()} $cmd").trim().toBoolean()
@@ -635,7 +724,7 @@ fun getAppProfileTemplate(id: String): String {
 }
 
 fun getFileName(context: Context, uri: Uri): String {
-    var name = "Unknown Module"
+    var name = context.getString(R.string.module_unknown)
     if (uri.scheme == ContentResolver.SCHEME_CONTENT) {
         val cursor: Cursor? = context.contentResolver.query(uri, null, null, null, null)
         cursor?.use {
@@ -644,138 +733,9 @@ fun getFileName(context: Context, uri: Uri): String {
             }
         }
     } else if (uri.scheme == "file") {
-        name = uri.lastPathSegment ?: "Unknown Module"
+        name = uri.lastPathSegment ?: context.getString(R.string.module_unknown)
     }
     return name
-}
-
-fun moduleBackupDir(): String? {
-    val baseBackupDir = "/data/adb/ksu/backup/modules"
-
-    if (!SuFile(baseBackupDir).mkdirs()) return null
-
-    val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
-
-    val newBackupDir = "$baseBackupDir/$timestamp"
-
-    if (SuFile(newBackupDir).mkdirs()) return newBackupDir
-    return null
-}
-
-fun moduleBackup(): Boolean {
-    if (SuFile("/data/adb/modules").listFiles()?.isEmpty() ?: true) return false
-
-    val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
-
-    val tarName = "modules_backup_$timestamp.tar"
-    val tarPath = "/data/local/tmp/$tarName"
-    val internalBackupDir = "/data/adb/ksu/backup/modules"
-    val internalBackupPath = "$internalBackupDir/$tarName"
-
-    val tarCmd = "$BUSYBOX tar -cpf $tarPath -C /data/adb/modules $(ls /data/adb/modules)"
-    val tarResult = ShellUtils.fastCmdResult(tarCmd)
-    if (!tarResult) return false
-
-    if (!SuFile(internalBackupDir).mkdirs()) return false
-
-    val cpResult = ShellUtils.fastCmdResult("cp $tarPath $internalBackupPath")
-    if (!cpResult) return false
-
-    SuFile(tarPath).delete()
-
-    return true
-}
-
-fun moduleRestore(): Boolean {
-    val findTarCmd = "ls -t /data/adb/ksu/backup/modules/modules_backup_*.tar 2>/dev/null | head -n 1"
-    val tarPath = ShellUtils.fastCmd(findTarCmd).trim()
-    if (tarPath.isEmpty()) return false
-
-    val extractCmd = "$BUSYBOX tar -xpf $tarPath -C /data/adb/modules_update"
-    return ShellUtils.fastCmdResult(extractCmd)
-}
-
-fun allowlistBackup(): Boolean {
-    if (!SuFile("/data/adb/ksu/.allowlist").exists()) return false
-
-    val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
-
-    val tarName = "allowlist_backup_$timestamp.tar"
-    val tarPath = "/data/local/tmp/$tarName"
-    val internalBackupDir = "/data/adb/ksu/backup/allowlist"
-    val internalBackupPath = "$internalBackupDir/$tarName"
-
-    val tarCmd = "$BUSYBOX tar -cpf $tarPath -C /data/adb/ksu .allowlist"
-    val tarResult = ShellUtils.fastCmdResult(tarCmd)
-    if (!tarResult) return false
-
-    if (!SuFile(internalBackupDir).mkdirs()) return false
-
-    val cpResult = ShellUtils.fastCmdResult("cp $tarPath $internalBackupPath")
-    if (!cpResult) return false
-
-    SuFile(tarPath).delete()
-
-    return true
-}
-
-fun allowlistRestore(): Boolean {
-    // Find the latest allowlist tar backup in /data/adb/ksu/backup/allowlist
-    val findTarCmd = "ls -t /data/adb/ksu/backup/allowlist/allowlist_backup_*.tar 2>/dev/null | head -n 1"
-    val tarPath = ShellUtils.fastCmd(findTarCmd).trim()
-    if (tarPath.isEmpty()) return false
-
-    // Extract the tar to /data/adb/ksu (restores .allowlist folder with permissions)
-    val extractCmd = "$BUSYBOX tar -xpf $tarPath -C /data/adb/ksu"
-    return ShellUtils.fastCmdResult(extractCmd)
-}
-
-fun moduleMigration(): Boolean {
-    val command = "cp -rp /data/adb/modules/* /data/adb/modules_update"
-    return ShellUtils.fastCmdResult(command)
-}
-
-fun getSuSFSVersion(): String? {
-    val result = ShellUtils.fastCmd("ksu_susfs show version").trim()
-    val versionRegex = Regex("v\\d+\\.\\d+\\.\\d+")
-    return if (result.isNotBlank() && versionRegex.containsMatchIn(result)) {
-        result
-    } else {
-        null
-    }
-}
-
-fun getBootId(): String {
-    return runCatching {
-        File("/proc/sys/kernel/random/boot_id").readText().trim()
-    }.getOrDefault("unknown")
-}
-
-fun getBBGVersion(): String? {
-    // 1. Check cache first
-    val prefs = ksuApp.getSharedPreferences("bbg_cache", Context.MODE_PRIVATE)
-    val cachedBootId = prefs.getString("boot_id", null)
-    val currentBootId = getBootId()
-    
-    if (cachedBootId == currentBootId) {
-        val cachedVersion = prefs.getString("version", null)
-        if (cachedVersion != null) return cachedVersion
-    }
-
-    // 2. Scan dmesg if cache miss or invalid
-    val result = ShellUtils.fastCmd("grep 'baseband_guard version:' /data/adb/ksu/log/dmesg.log | tail -n 1").trim()
-    
-    return if (result.isNotBlank()) {
-        val version = result.substringAfter("baseband_guard version: ").trim()
-        // 3. Update cache
-        prefs.edit()
-            .putString("boot_id", currentBootId)
-            .putString("version", version)
-            .apply()
-        version
-    } else {
-        null
-    }
 }
 
 fun currentMountSystem(): String {
@@ -796,29 +756,8 @@ fun zygiskRequired(dir: File): Boolean {
     return (SuFile(dir, "zygisk").listFiles()?.size ?: 0) > 0
 }
 
-fun getZygiskImplementation(property: String): String {
-    val modulesPath = "/data/adb/modules"
-    val zygiskModuleIds = arrayOf("rezygisk", "zygisksu")
-
-    for (moduleId in zygiskModuleIds) {
-        val moduleDir = SuFile.open("$modulesPath/$moduleId")
-        if (!moduleDir.isDirectory) continue
-        if (SuFile.open("$modulesPath/$moduleId/disable").isFile ||
-            SuFile.open("$modulesPath/$moduleId/remove").isFile
-        ) continue
-
-        val propFile = SuFile.open("$modulesPath/$moduleId/module.prop")
-        if (!propFile.isFile) continue
-
-        val prop = Properties().apply { load(propFile.newInputStream()) }
-        prop.getProperty(property)?.let {
-            Log.i(TAG, "Zygisk $property: $it")
-            return it
-        }
-    }
-
-    Log.i(TAG, "Zygisk $property: None")
-    return "None"
+fun isZygiskImpl(dir: File): Boolean {
+    return SuFile(dir, "bin/zygiskd").exists() || SuFile(dir, "bin/zygiskd64").exists()
 }
 
 fun refreshActivity(context: Context) {
@@ -841,9 +780,29 @@ fun restartActivity(context: Context) {
     }
 }
 
+fun getSuSFS(): String {
+    return ShellUtils.fastCmd("${getKsuDaemonPath()} susfs support")
+}
+
+fun getSuSFSVersion(): String {
+    return ShellUtils.fastCmd("${getKsuDaemonPath()} susfs version")
+}
+
+fun getSuSFSVariant(): String {
+    return ShellUtils.fastCmd("${getKsuDaemonPath()} susfs variant")
+}
+
+fun getSuSFSFeatures(): String {
+    return ShellUtils.fastCmd("${getKsuDaemonPath()} susfs features")
+}
+
+fun getMetaModule(): String {
+    return ShellUtils.fastCmd("${getKsuDaemonPath()} module metamodule")
+}
+
 fun setAppProfileTemplate(id: String, template: String): Boolean {
-    val escapedTemplate = template.replace("\"", "\\\"")
-    val cmd = """${getKsuDaemonPath()} profile set-template "$id" "$escapedTemplate'""""
+    val escapedTemplate = template.replace("'", "'\\''")
+    val cmd = """${getKsuDaemonPath()} profile set-template "$id" '$escapedTemplate'"""
     return Shell.cmd(cmd)
         .to(ArrayList(), null).exec().isSuccess
 }
@@ -889,4 +848,36 @@ private fun unzip(zipFile: File, targetDir: File) {
             entry = zis.nextEntry
         }
     }
+}
+
+fun getRiskStatus(): Boolean? {
+    return runCatching {
+        val out = ShellUtils
+            .fastCmd("${getKsuDaemonPath()} module risk status")
+            .trim()
+
+        when {
+            out.equals("Enabled", ignoreCase = true) -> true
+            out.equals("Disabled", ignoreCase = true) -> false
+            else -> null
+        }
+    }.getOrNull()
+}
+
+fun setRisk(enabled: Boolean): Boolean {
+    return runCatching {
+        val command = if (enabled) "enable" else "disable"
+
+        ShellUtils.fastCmdResult(
+            "${getKsuDaemonPath()} module risk $command"
+        )
+    }.getOrDefault(false)
+}
+
+fun nonRootShell(command: String): Boolean {
+    val process = ProcessBuilder("sh", "-c", command)
+        .redirectErrorStream(true)
+        .start()
+    process.inputStream.bufferedReader().readText()
+    return process.waitFor() == 0
 }

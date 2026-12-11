@@ -29,6 +29,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.core.text.BidiFormatter
 import androidx.lifecycle.compose.dropUnlessResumed
 import com.ramcosta.composedestinations.annotation.Destination
 import com.ramcosta.composedestinations.annotation.RootGraph
@@ -46,9 +47,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.parcelize.Parcelize
+import java.io.BufferedInputStream
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
+import java.util.zip.ZipInputStream
 
 enum class FlashingStatus {
     FLASHING,
@@ -132,20 +135,55 @@ fun FlashScreen(
     var hasFlashed by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(flashIt) {
-        if (flashIt is FlashIt.FlashModules && !confirmed) {
-            val uris = flashIt.uris
-            val moduleNames =
-                uris.mapIndexed { index, uri -> "\n${index + 1}. ${uri.getFileName(context)}" }
-                    .joinToString("")
-            val confirmContent =
-                context.getString(R.string.module_install_prompt_with_name, moduleNames)
-            val confirmTitle = context.getString(R.string.module)
-            val result = confirmDialog.awaitConfirm(
-                title = confirmTitle,
-                content = confirmContent,
-                markdown = true
-            )
-            if (result == ConfirmResult.Confirmed) {
+        when {
+            flashIt is FlashIt.FlashModules && !confirmed -> {
+                val uris = flashIt.uris
+                val modules = withContext(Dispatchers.IO) {
+                    uris.map { uri -> uri.getModuleMetadata(context) }
+                }
+                val moduleDetails = modules.mapIndexed { index, module ->
+                    buildString {
+                        append("${index + 1}. ${module.fileName}\n")
+                        append("- ${context.getString(R.string.module_id)}: ${module.id}\n")
+                        append("- ${context.getString(R.string.module)}: ${module.name}\n")
+                        append("- ${context.getString(R.string.module_version)}: ${module.version}\n")
+                        append("- ${context.getString(R.string.module_author)}: ${module.author}\n")
+                    }
+                }.joinToString("\n\n")
+                val confirmContent = moduleDetails
+                val confirmTitle = context.getString(R.string.module)
+                val result = confirmDialog.awaitConfirm(
+                    title = confirmTitle,
+                    content = confirmContent,
+                    markdown = true
+                )
+                if (result == ConfirmResult.Confirmed) {
+                    confirmed = true
+                    pendingFlashIt = flashIt
+                } else {
+                    // User cancelled, go back
+                    navigator.popBackStack()
+                }
+            }
+            flashIt is FlashIt.FlashAnyKernel && !confirmed -> {
+                val name = flashIt.uri.getFileName(context)
+                val confirmContent =
+                    context.getString(R.string.anykernel_flash_prompt, name)
+                // reuse the existing label for title
+                val confirmTitle = context.getString(R.string.flash_anykernel)
+                val result = confirmDialog.awaitConfirm(
+                    title = confirmTitle,
+                    content = confirmContent,
+                    markdown = true
+                )
+                if (result == ConfirmResult.Confirmed) {
+                    confirmed = true
+                    pendingFlashIt = flashIt
+                } else {
+                    navigator.popBackStack()
+                }
+            }
+            else -> {
                 confirmed = true
                 pendingFlashIt = flashIt
             } else {
@@ -174,7 +212,7 @@ fun FlashScreen(
                 logContent.append(it).append("\n")
             }).apply {
                 if (code != 0) {
-                    text += "Error code: $code.\n $err Please save and check the log.\n"
+                    text += context.getString(R.string.flash_error_output, code, err)
                 }
                 if (showReboot) {
                     text += "\n\n\n"
@@ -202,7 +240,7 @@ fun FlashScreen(
                             "KernelSU_Next_install_log_${date}.log"
                         )
                         file.writeText(logContent.toString())
-                        snackBarHost.showSnackbar("Log saved to ${file.absolutePath}")
+                        snackBarHost.showSnackbar(context.getString(R.string.log_saved_to, BidiFormatter.getInstance().unicodeWrap(file.absolutePath)))
                     }
                 },
                 scrollBehavior = scrollBehavior
@@ -259,6 +297,49 @@ fun FlashScreen(
     }
 }
 
+data class ModuleMetadata(
+    val id: String,
+    val name: String,
+    val version: String,
+    val author: String,
+    val fileName: String,
+)
+
+fun Uri.getModuleMetadata(context: Context): ModuleMetadata {
+    val fileName = getFileName(context)
+    val properties = mutableMapOf<String, String>()
+
+    try {
+        context.contentResolver.openInputStream(this)?.use { inputStream ->
+            ZipInputStream(BufferedInputStream(inputStream)).use { zip ->
+                var entry = zip.nextEntry
+                while (entry != null) {
+                    if (!entry.isDirectory && entry.name == "module.prop") {
+                        zip.bufferedReader(Charsets.UTF_8).useLines { lines ->
+                            lines.forEach { line ->
+                                val trimmed = line.trim()
+                                if (trimmed.isEmpty() || trimmed.startsWith("#") || !trimmed.contains("=")) return@forEach
+                                val (key, value) = trimmed.split("=", limit = 2)
+                                properties[key.trim()] = value.trim()
+                            }
+                        }
+                        break
+                    }
+                    entry = zip.nextEntry
+                }
+            }
+        }
+    } catch (ignored: Exception) {
+    }
+
+    val id = properties["id"].takeUnless { it.isNullOrBlank() } ?: "unknown"
+    val name = properties["name"].takeUnless { it.isNullOrBlank() } ?: "unknown"
+    val version = properties["version"].takeUnless { it.isNullOrBlank() } ?: "unknown"
+    val author = properties["author"].takeUnless { it.isNullOrBlank() } ?: "unknown"
+
+    return ModuleMetadata(id = id, name = name, version = version, author = author, fileName = fileName)
+}
+
 fun Uri.getFileName(context: Context): String {
     val contentResolver = context.contentResolver
     val cursor = contentResolver.query(this, null, null, null, null)
@@ -279,8 +360,8 @@ sealed class FlashIt : Parcelable {
         val lkm: LkmSelection,
         val ota: Boolean,
         val allowShell: Boolean = false,
-        val enableAdbd: Boolean = false,
-        val noInstall: Boolean = false
+        val enableAdb: Boolean = false,
+        val blockModules: String = ""
     ) : FlashIt()
 
     data class FlashModules(val uris: List<Uri>) : FlashIt()
@@ -305,8 +386,8 @@ fun flashIt(
             flashIt.lkm,
             flashIt.ota,
             flashIt.allowShell,
-            flashIt.enableAdbd,
-            flashIt.noInstall,
+            flashIt.enableAdb,
+            flashIt.blockModules,
             onStdout,
             onStderr
         )
@@ -376,7 +457,7 @@ private fun TopBar(
             ) {
                 Icon(
                     imageVector = Icons.Filled.Save,
-                    contentDescription = "Localized description"
+                    contentDescription = null
                 )
             }
         },

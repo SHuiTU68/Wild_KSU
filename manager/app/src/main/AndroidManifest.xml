@@ -6,37 +6,33 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
-        android:name="com.rifsxd.ksunext.KernelSUApplication"
+        android:name=".KernelSUApplication"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:enableOnBackInvokedCallback="true"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
+        android:localeConfig="@xml/locales_config"
         android:networkSecurityConfig="@xml/network_security_config"
         android:supportsRtl="true"
         android:theme="@style/Theme.KernelSU"
         tools:targetApi="34">
         <activity
-            android:name="com.rifsxd.ksunext.ui.MainActivity"
+            android:name=".ui.MainActivity"
             android:exported="true"
             android:theme="@style/Theme.KernelSU"
             android:launchMode="singleTask"
             android:taskAffinity="">
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:mimeType="application/zip" />
-                <data android:scheme="content" />
-            </intent-filter>
             <meta-data android:name="android.app.shortcuts"
                 android:resource="@xml/shortcuts" />
         </activity>
 
+        <!-- Launcher entry points: a single alias is enabled at a time so the
+             user can switch the launcher icon (default / monet). -->
         <activity-alias
             android:name="com.rifsxd.ksunext.ui.MainActivityAliasDefault"
-            android:targetActivity="com.rifsxd.ksunext.ui.MainActivity"
+            android:targetActivity=".ui.MainActivity"
             android:enabled="true"
             android:exported="true"
             android:icon="@mipmap/ic_launcher"
@@ -50,7 +46,7 @@
 
         <activity-alias
             android:name="com.rifsxd.ksunext.ui.MainActivityAliasMonet"
-            android:targetActivity="com.rifsxd.ksunext.ui.MainActivity"
+            android:targetActivity=".ui.MainActivity"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_monet"
@@ -62,8 +58,35 @@
             </intent-filter>
         </activity-alias>
 
+        <!-- Single entry point for opening zip files: the zip kind (module or
+             AnyKernel3) is auto-detected in MainActivity -->
+        <activity-alias
+            android:name=".FlashModule"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:targetActivity=".ui.MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+
+                <data
+                    android:mimeType="application/zip"
+                    android:scheme="content" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- No intent-filter: kept only for backward compatibility with
+             explicit component targeting; zip kind is auto-detected -->
+        <activity-alias
+            android:name=".FlashAnyKernel"
+            android:exported="true"
+            android:label="@string/flash_anykernel"
+            android:targetActivity=".ui.MainActivity" />
+
         <activity
-            android:name="com.rifsxd.ksunext.ui.webui.WebUIActivity"
+            android:name=".ui.webui.WebUIActivity"
             android:autoRemoveFromRecents="true"
             android:documentLaunchMode="intoExisting"
             android:exported="false"
@@ -78,7 +101,6 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/filepaths" />
         </provider>
-
     </application>
 
 </manifest>

@@ -7,7 +7,7 @@ use nom::{
     character::complete::{space0, space1},
     combinator::map,
 };
-use std::{ffi::c_char, path::Path, ptr, vec};
+use std::{path::Path, vec};
 
 type SeObject<'a> = Vec<&'a str>;
 
@@ -26,7 +26,14 @@ fn parse_bracket_objs(input: &str) -> IResult<&str, SeObject<'_>> {
         tag("}"),
     )
         .parse(input)?;
-    Ok((input, words.split_whitespace().collect()))
+    let objs: SeObject<'_> = words.split_whitespace().collect();
+    if objs.is_empty() {
+        return Err(nom::Err::Error(nom::error::Error::new(
+            input,
+            nom::error::ErrorKind::Many1,
+        )));
+    }
+    Ok((input, objs))
 }
 
 fn parse_single_obj(input: &str) -> IResult<&str, SeObject<'_>> {
@@ -74,7 +81,7 @@ struct XPerm<'a> {
     target: SeObject<'a>,
     class: SeObject<'a>,
     operation: &'a str,
-    perm_set: &'a str,
+    perm_set: SeObject<'a>,
 }
 
 #[derive(Debug, PartialEq, Eq, new)]
@@ -172,13 +179,13 @@ impl<'a> SeObjectParser<'a> for NormalPerm<'a> {
         ))
         .parse(input)?;
 
-        let (input, _) = space0(input)?;
+        let (input, _) = space1(input)?;
         let (input, source) = parse_seobj(input)?;
-        let (input, _) = space0(input)?;
+        let (input, _) = space1(input)?;
         let (input, target) = parse_seobj(input)?;
-        let (input, _) = space0(input)?;
+        let (input, _) = space1(input)?;
         let (input, class) = parse_seobj(input)?;
-        let (input, _) = space0(input)?;
+        let (input, _) = space1(input)?;
         let (input, perm) = parse_seobj(input)?;
         Ok((input, NormalPerm::new(op, source, target, class, perm)))
     }
@@ -193,16 +200,16 @@ impl<'a> SeObjectParser<'a> for XPerm<'a> {
         ))
         .parse(input)?;
 
-        let (input, _) = space0(input)?;
+        let (input, _) = space1(input)?;
         let (input, source) = parse_seobj(input)?;
-        let (input, _) = space0(input)?;
+        let (input, _) = space1(input)?;
         let (input, target) = parse_seobj(input)?;
-        let (input, _) = space0(input)?;
+        let (input, _) = space1(input)?;
         let (input, class) = parse_seobj(input)?;
-        let (input, _) = space0(input)?;
+        let (input, _) = space1(input)?;
         let (input, operation) = parse_single_word(input)?;
-        let (input, _) = space0(input)?;
-        let (input, perm_set) = parse_single_word(input)?;
+        let (input, _) = space1(input)?;
+        let (input, perm_set) = parse_seobj(input)?;
 
         Ok((
             input,
@@ -364,31 +371,6 @@ where
     Ok(statements)
 }
 
-const CMD_NORMAL_PERM: u32 = 1;
-const CMD_XPERM: u32 = 2;
-const CMD_TYPE_STATE: u32 = 3;
-const CMD_TYPE: u32 = 4;
-const CMD_TYPE_ATTR: u32 = 5;
-const CMD_ATTR: u32 = 6;
-const CMD_TYPE_TRANSITION: u32 = 7;
-const CMD_TYPE_CHANGE: u32 = 8;
-const CMD_GENFSCON: u32 = 9;
-
-const SUBCMD_NORMAL_PERM_ALLOW: u32 = 1;
-const SUBCMD_NORMAL_PERM_DENY: u32 = 2;
-const SUBCMD_NORMAL_PERM_AUDITALLOW: u32 = 3;
-const SUBCMD_NORMAL_PERM_DONTAUDIT: u32 = 4;
-
-const SUBCMD_XPERM_ALLOW: u32 = 1;
-const SUBCMD_XPERM_AUDITALLOW: u32 = 2;
-const SUBCMD_XPERM_DONTAUDIT: u32 = 3;
-
-const SUBCMD_TYPE_STATE_PERMISSIVE: u32 = 1;
-const SUBCMD_TYPE_STATE_ENFORCE: u32 = 2;
-
-const SUBCMD_TYPE_CHANGE_CHANGE: u32 = 1;
-const SUBCMD_TYPE_CHANGE_MEMBER: u32 = 2;
-
 #[derive(Debug, Default)]
 enum PolicyObject {
     All,
@@ -431,10 +413,10 @@ impl<'a> TryFrom<&'a NormalPerm<'a>> for Vec<AtomicStatement> {
     fn try_from(perm: &'a NormalPerm<'a>) -> Result<Self> {
         let mut result = vec![];
         let subcmd = match perm.op {
-            "allow" => SUBCMD_NORMAL_PERM_ALLOW,
-            "deny" => SUBCMD_NORMAL_PERM_DENY,
-            "auditallow" => SUBCMD_NORMAL_PERM_AUDITALLOW,
-            "dontaudit" => SUBCMD_NORMAL_PERM_DONTAUDIT,
+            "allow" => crate::ksu_uapi::KSU_SEPOLICY_SUBCMD_NORMAL_PERM_ALLOW,
+            "deny" => crate::ksu_uapi::KSU_SEPOLICY_SUBCMD_NORMAL_PERM_DENY,
+            "auditallow" => crate::ksu_uapi::KSU_SEPOLICY_SUBCMD_NORMAL_PERM_AUDITALLOW,
+            "dontaudit" => crate::ksu_uapi::KSU_SEPOLICY_SUBCMD_NORMAL_PERM_DONTAUDIT,
             _ => 0,
         };
         for &s in &perm.source {
@@ -442,7 +424,7 @@ impl<'a> TryFrom<&'a NormalPerm<'a>> for Vec<AtomicStatement> {
                 for &c in &perm.class {
                     for &p in &perm.perm {
                         result.push(AtomicStatement {
-                            cmd: CMD_NORMAL_PERM,
+                            cmd: crate::ksu_uapi::KSU_SEPOLICY_CMD_NORMAL_PERM,
                             subcmd,
                             sepol1: s.try_into()?,
                             sepol2: t.try_into()?,
@@ -465,25 +447,27 @@ impl<'a> TryFrom<&'a XPerm<'a>> for Vec<AtomicStatement> {
     fn try_from(perm: &'a XPerm<'a>) -> Result<Self> {
         let mut result = vec![];
         let subcmd = match perm.op {
-            "allowxperm" => SUBCMD_XPERM_ALLOW,
-            "auditallowxperm" => SUBCMD_XPERM_AUDITALLOW,
-            "dontauditxperm" => SUBCMD_XPERM_DONTAUDIT,
+            "allowxperm" => crate::ksu_uapi::KSU_SEPOLICY_SUBCMD_XPERM_ALLOW,
+            "auditallowxperm" => crate::ksu_uapi::KSU_SEPOLICY_SUBCMD_XPERM_AUDITALLOW,
+            "dontauditxperm" => crate::ksu_uapi::KSU_SEPOLICY_SUBCMD_XPERM_DONTAUDIT,
             _ => 0,
         };
         for &s in &perm.source {
             for &t in &perm.target {
                 for &c in &perm.class {
-                    result.push(AtomicStatement {
-                        cmd: CMD_XPERM,
-                        subcmd,
-                        sepol1: s.try_into()?,
-                        sepol2: t.try_into()?,
-                        sepol3: c.try_into()?,
-                        sepol4: perm.operation.try_into()?,
-                        sepol5: perm.perm_set.try_into()?,
-                        sepol6: PolicyObject::None,
-                        sepol7: PolicyObject::None,
-                    });
+                    for &r in &perm.perm_set {
+                        result.push(AtomicStatement {
+                            cmd: crate::ksu_uapi::KSU_SEPOLICY_CMD_XPERM,
+                            subcmd,
+                            sepol1: s.try_into()?,
+                            sepol2: t.try_into()?,
+                            sepol3: c.try_into()?,
+                            sepol4: perm.operation.try_into()?,
+                            sepol5: r.try_into()?,
+                            sepol6: PolicyObject::None,
+                            sepol7: PolicyObject::None,
+                        });
+                    }
                 }
             }
         }
@@ -496,13 +480,13 @@ impl<'a> TryFrom<&'a TypeState<'a>> for Vec<AtomicStatement> {
     fn try_from(perm: &'a TypeState<'a>) -> Result<Self> {
         let mut result = vec![];
         let subcmd = match perm.op {
-            "permissive" => SUBCMD_TYPE_STATE_PERMISSIVE,
-            "enforce" => SUBCMD_TYPE_STATE_ENFORCE,
+            "permissive" => crate::ksu_uapi::KSU_SEPOLICY_SUBCMD_TYPE_STATE_PERMISSIVE,
+            "enforce" => crate::ksu_uapi::KSU_SEPOLICY_SUBCMD_TYPE_STATE_ENFORCE,
             _ => 0,
         };
         for &t in &perm.stype {
             result.push(AtomicStatement {
-                cmd: CMD_TYPE_STATE,
+                cmd: crate::ksu_uapi::KSU_SEPOLICY_CMD_TYPE_STATE,
                 subcmd,
                 sepol1: t.try_into()?,
                 sepol2: PolicyObject::None,
@@ -523,7 +507,7 @@ impl<'a> TryFrom<&'a Type<'a>> for Vec<AtomicStatement> {
         let mut result = vec![];
         for &attr in &perm.attrs {
             result.push(AtomicStatement {
-                cmd: CMD_TYPE,
+                cmd: crate::ksu_uapi::KSU_SEPOLICY_CMD_TYPE,
                 subcmd: 0,
                 sepol1: perm.name.try_into()?,
                 sepol2: attr.try_into()?,
@@ -545,7 +529,7 @@ impl<'a> TryFrom<&'a TypeAttr<'a>> for Vec<AtomicStatement> {
         for &t in &perm.stype {
             for &attr in &perm.sattr {
                 result.push(AtomicStatement {
-                    cmd: CMD_TYPE_ATTR,
+                    cmd: crate::ksu_uapi::KSU_SEPOLICY_CMD_TYPE_ATTR,
                     subcmd: 0,
                     sepol1: t.try_into()?,
                     sepol2: attr.try_into()?,
@@ -565,7 +549,7 @@ impl<'a> TryFrom<&'a Attr<'a>> for Vec<AtomicStatement> {
     type Error = anyhow::Error;
     fn try_from(perm: &'a Attr<'a>) -> Result<Self> {
         let result = vec![AtomicStatement {
-            cmd: CMD_ATTR,
+            cmd: crate::ksu_uapi::KSU_SEPOLICY_CMD_ATTR,
             subcmd: 0,
             sepol1: perm.name.try_into()?,
             sepol2: PolicyObject::None,
@@ -588,7 +572,7 @@ impl<'a> TryFrom<&'a TypeTransition<'a>> for Vec<AtomicStatement> {
             None => PolicyObject::None,
         };
         result.push(AtomicStatement {
-            cmd: CMD_TYPE_TRANSITION,
+            cmd: crate::ksu_uapi::KSU_SEPOLICY_CMD_TYPE_TRANSITION,
             subcmd: 0,
             sepol1: perm.source.try_into()?,
             sepol2: perm.target.try_into()?,
@@ -607,12 +591,12 @@ impl<'a> TryFrom<&'a TypeChange<'a>> for Vec<AtomicStatement> {
     fn try_from(perm: &'a TypeChange<'a>) -> Result<Self> {
         let mut result = vec![];
         let subcmd = match perm.op {
-            "type_change" => SUBCMD_TYPE_CHANGE_CHANGE,
-            "type_member" => SUBCMD_TYPE_CHANGE_MEMBER,
+            "type_change" => crate::ksu_uapi::KSU_SEPOLICY_SUBCMD_TYPE_CHANGE_CHANGE,
+            "type_member" => crate::ksu_uapi::KSU_SEPOLICY_SUBCMD_TYPE_CHANGE_MEMBER,
             _ => 0,
         };
         result.push(AtomicStatement {
-            cmd: CMD_TYPE_CHANGE,
+            cmd: crate::ksu_uapi::KSU_SEPOLICY_CMD_TYPE_CHANGE,
             subcmd,
             sepol1: perm.source.try_into()?,
             sepol2: perm.target.try_into()?,
@@ -630,7 +614,7 @@ impl<'a> TryFrom<&'a GenFsCon<'a>> for Vec<AtomicStatement> {
     type Error = anyhow::Error;
     fn try_from(perm: &'a GenFsCon<'a>) -> Result<Self> {
         let result = vec![AtomicStatement {
-            cmd: CMD_GENFSCON,
+            cmd: crate::ksu_uapi::KSU_SEPOLICY_CMD_GENFSCON,
             subcmd: 0,
             sepol1: perm.fs_name.try_into()?,
             sepol2: perm.partial_path.try_into()?,
@@ -663,11 +647,17 @@ impl<'a> TryFrom<&'a PolicyStatement<'a>> for Vec<AtomicStatement> {
 
 const fn cmd_expected_argc(cmd: u32) -> Option<usize> {
     match cmd {
-        CMD_NORMAL_PERM | CMD_TYPE_CHANGE => Some(4),
-        CMD_XPERM | CMD_TYPE_TRANSITION => Some(5),
-        CMD_TYPE_STATE | CMD_ATTR => Some(1),
-        CMD_TYPE | CMD_TYPE_ATTR => Some(2),
-        CMD_GENFSCON => Some(3),
+        crate::ksu_uapi::KSU_SEPOLICY_CMD_NORMAL_PERM
+        | crate::ksu_uapi::KSU_SEPOLICY_CMD_TYPE_CHANGE => Some(4),
+        crate::ksu_uapi::KSU_SEPOLICY_CMD_XPERM
+        | crate::ksu_uapi::KSU_SEPOLICY_CMD_TYPE_TRANSITION => Some(5),
+        crate::ksu_uapi::KSU_SEPOLICY_CMD_TYPE_STATE | crate::ksu_uapi::KSU_SEPOLICY_CMD_ATTR => {
+            Some(1)
+        }
+        crate::ksu_uapi::KSU_SEPOLICY_CMD_TYPE | crate::ksu_uapi::KSU_SEPOLICY_CMD_TYPE_ATTR => {
+            Some(2)
+        }
+        crate::ksu_uapi::KSU_SEPOLICY_CMD_GENFSCON => Some(3),
         _ => None,
     }
 }
@@ -737,12 +727,7 @@ fn apply_rules_batch<'a>(statements: &'a [PolicyStatement<'a>], strict: bool) ->
 
     let payload = serialize_atomic_statements(&policies)?;
 
-    let cmd = crate::ksucalls::SetSepolicyCmd {
-        data_len: payload.len() as u64,
-        data: payload.as_ptr() as u64,
-    };
-
-    match crate::ksucalls::set_sepolicy(&cmd) {
+    match crate::ksucalls::set_sepolicy(payload.as_ptr(), payload.len() as u64) {
         Ok(applied_count) => {
             let applied_count = usize::try_from(applied_count)
                 .context("kernel returned negative sepolicy applied count")?;
@@ -758,103 +743,9 @@ fn apply_rules_batch<'a>(statements: &'a [PolicyStatement<'a>], strict: bool) ->
             }
         }
         Err(e) => {
-            if !crate::ksucalls::is_compat_mismatch_err(&e) {
-                log::warn!("apply sepolicy batch failed: {e}");
-                if strict {
-                    return Err(anyhow::anyhow!("apply sepolicy batch failed: {e}"));
-                }
-                return Ok(());
-            }
-
-            const SEPOLICY_NEXT_MAX_LEN: usize = 128;
-
-            #[repr(C)]
-            struct NextSepolicyData {
-                cmd: u32,
-                subcmd: u32,
-                sepol1: *const c_char,
-                sepol2: *const c_char,
-                sepol3: *const c_char,
-                sepol4: *const c_char,
-                sepol5: *const c_char,
-                sepol6: *const c_char,
-                sepol7: *const c_char,
-            }
-
-            struct NextPolicyCall {
-                data: NextSepolicyData,
-                buf1: [u8; SEPOLICY_NEXT_MAX_LEN],
-                buf2: [u8; SEPOLICY_NEXT_MAX_LEN],
-                buf3: [u8; SEPOLICY_NEXT_MAX_LEN],
-                buf4: [u8; SEPOLICY_NEXT_MAX_LEN],
-                buf5: [u8; SEPOLICY_NEXT_MAX_LEN],
-                buf6: [u8; SEPOLICY_NEXT_MAX_LEN],
-                buf7: [u8; SEPOLICY_NEXT_MAX_LEN],
-            }
-
-            fn to_c_ptr(
-                obj: &PolicyObject,
-                buf: &mut [u8; SEPOLICY_NEXT_MAX_LEN],
-            ) -> Result<*const c_char> {
-                match obj {
-                    PolicyObject::None | PolicyObject::All => Ok(ptr::null()),
-                    PolicyObject::One(bytes) => {
-                        if bytes.len() >= SEPOLICY_NEXT_MAX_LEN {
-                            bail!(
-                                "policy object too long for next ABI (len={}, max={})",
-                                bytes.len(),
-                                SEPOLICY_NEXT_MAX_LEN - 1
-                            );
-                        }
-                        buf[..bytes.len()].copy_from_slice(bytes);
-                        Ok(buf.as_ptr().cast::<c_char>())
-                    }
-                }
-            }
-
-            log::info!("apply sepolicy batch failed, falling back to next ABI");
-
-            for policy in &policies {
-                let mut call = NextPolicyCall {
-                    data: NextSepolicyData {
-                        cmd: policy.cmd,
-                        subcmd: policy.subcmd,
-                        sepol1: ptr::null(),
-                        sepol2: ptr::null(),
-                        sepol3: ptr::null(),
-                        sepol4: ptr::null(),
-                        sepol5: ptr::null(),
-                        sepol6: ptr::null(),
-                        sepol7: ptr::null(),
-                    },
-                    buf1: [0u8; SEPOLICY_NEXT_MAX_LEN],
-                    buf2: [0u8; SEPOLICY_NEXT_MAX_LEN],
-                    buf3: [0u8; SEPOLICY_NEXT_MAX_LEN],
-                    buf4: [0u8; SEPOLICY_NEXT_MAX_LEN],
-                    buf5: [0u8; SEPOLICY_NEXT_MAX_LEN],
-                    buf6: [0u8; SEPOLICY_NEXT_MAX_LEN],
-                    buf7: [0u8; SEPOLICY_NEXT_MAX_LEN],
-                };
-
-                call.data.sepol1 = to_c_ptr(&policy.sepol1, &mut call.buf1)?;
-                call.data.sepol2 = to_c_ptr(&policy.sepol2, &mut call.buf2)?;
-                call.data.sepol3 = to_c_ptr(&policy.sepol3, &mut call.buf3)?;
-                call.data.sepol4 = to_c_ptr(&policy.sepol4, &mut call.buf4)?;
-                call.data.sepol5 = to_c_ptr(&policy.sepol5, &mut call.buf5)?;
-                call.data.sepol6 = to_c_ptr(&policy.sepol6, &mut call.buf6)?;
-                call.data.sepol7 = to_c_ptr(&policy.sepol7, &mut call.buf7)?;
-
-                let cmd = crate::ksucalls::SetSepolicyCmdNext {
-                    cmd: 0,
-                    arg: &raw const call.data as u64,
-                };
-
-                if let Err(e) = crate::ksucalls::set_sepolicy_next(&cmd) {
-                    log::warn!("apply sepolicy rule failed: {e}, rule={policy:?}");
-                    if strict {
-                        return Err(anyhow::anyhow!("apply sepolicy rule failed: {e}"));
-                    }
-                }
+            log::warn!("apply sepolicy batch failed: {e}");
+            if strict {
+                return Err(anyhow::anyhow!("apply sepolicy batch failed: {e}"));
             }
         }
     }

@@ -7,7 +7,8 @@
     clippy::cast_precision_loss,
     clippy::doc_markdown,
     clippy::too_many_lines,
-    clippy::cast_possible_wrap
+    clippy::cast_possible_wrap,
+    clippy::redundant_field_names
 )]
 
 mod apk_sign;
@@ -22,6 +23,7 @@ mod debug;
 mod defs;
 #[cfg(target_os = "android")]
 mod feature;
+mod feature_id;
 #[cfg(target_os = "android")]
 mod init_event;
 #[cfg(target_os = "android")]
@@ -30,6 +32,8 @@ mod ksucalls;
 mod late_load;
 #[cfg(target_os = "android")]
 mod magica;
+mod lkm_image;
+mod lkm_image_btf;
 #[cfg(target_os = "android")]
 mod metamodule;
 #[cfg(target_os = "android")]
@@ -39,13 +43,29 @@ mod module_config;
 #[cfg(target_os = "android")]
 mod profile;
 #[cfg(target_os = "android")]
+mod risk;
+#[cfg(target_os = "android")]
+mod resetprop;
+#[cfg(target_os = "android")]
 mod restorecon;
 #[cfg(target_os = "android")]
 mod sepolicy;
 #[cfg(target_os = "android")]
+mod soft_reboot;
+#[cfg(target_os = "android")]
 mod su;
 #[cfg(target_os = "android")]
+mod susfsd;
+#[cfg(target_os = "android")]
+mod sulog;
+#[cfg(target_os = "android")]
+mod unload;
+#[cfg(target_os = "android")]
 mod utils;
+
+#[cfg(target_os = "android")]
+#[allow(nonstandard_style, unused, unsafe_op_in_unsafe_fn)]
+mod ksu_uapi;
 
 fn main() -> anyhow::Result<()> {
     #[cfg(target_os = "android")]

@@ -44,6 +44,11 @@ static const struct manager_signature manager_signatures[] = {
 		.size = 0x338,
 		.hash = "f26471a28031130362bce7eebffb9a0b8afc3095f163ce0c75a309f03b644a1f",
 	},
+	// Wild KSU (merged canary signing key, 4096-bit RSA, generated 2026-12-11)
+	{
+		.size = 0x0589,
+		.hash = "9864dcbd2a433067f37cc6d07b80125547d74ec8848ffa87970ca7922a6f598a",
+	},
 };
 
 #define MANAGER_SIGNATURES_COUNT (sizeof(manager_signatures) / sizeof(struct manager_signature))
